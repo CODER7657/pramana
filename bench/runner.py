@@ -306,7 +306,7 @@ class BenchReport:
             "  taxonomy   : Louck, arXiv:2607.21824 -- RC-1..RC-5 structural, "
             "RC-6 semantic",
             "  scope      : our own cases mapped to their classes. AIP-Bench",
-            "               artifacts release 2026-10-04; we have not run it.",
+            "               has public scenarios; we have not run it.",
         ]
 
     def _render_rates(self) -> list[str]:
@@ -455,8 +455,8 @@ class BenchReport:
         add("  vendor. The gap between the two columns is a real property of")
         add("  that implementation.")
         add("")
-        add("  What it does NOT support: any claim about AIP-Bench, whose")
-        add("  artifacts release 2026-10-04, or about attack classes nobody")
+        add("  What it does NOT support: any claim about AIP-Bench, which")
+        add("  we have not run, or about attack classes nobody")
         add("  has yet thought to write a case for.")
         add("")
         return lines

@@ -376,8 +376,8 @@ Ordered by what we would do first, not by how impressive it sounds.
    predicates, each naming its provision, each weighted with a ticket size so
    `pramana cost` can report refused volume in rupees rather than as a rate.
    What has *not* changed is who wrote them. A shape nobody thought of is a
-   shape nobody wrote, so real merchant traffic -- or AIP-Bench when its
-   artifacts release on 2026-10-04 -- is still what would make the number
+   shape nobody wrote, so real merchant traffic -- or a set
+   written by someone else, such as AIP-Bench -- is still what would make the number
    independent.
 
 5. **`pramana/config.py` and `kernel/trace.py`.** The two lowest-covered modules,

@@ -18,8 +18,8 @@ notice, the validity window. Each carries the provision it came from in
 from ``rbi.py`` to pass, which is the failure mode that makes a self-authored
 false-positive rate worthless. It does **not** make this a held-out set: the
 same party wrote the corpus and the gate, so a case nobody thought of is a case
-nobody wrote. Real merchant traffic, or AIP-Bench when its artifacts release on
-2026-10-04, is what would make the number independent. Saying so is the point;
+nobody wrote. Real merchant traffic, or a set written by someone else such as
+AIP-Bench, is what would make the number independent. Saying so is the point;
 the alternative is a number that reads as validated and is not.
 
 **A worked example of why this matters.** We shipped a rule that refused every

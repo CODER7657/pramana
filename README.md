@@ -578,8 +578,10 @@ every time, and a test asserts it cannot be dropped.
 
 Track 2 asks for precision and recall on a **held-out** test set. We do not have
 one and will not pretend otherwise: the same party wrote the gate and every case it
-has been measured against, and [AIP-Bench](https://arxiv.org/abs/2607.21824) releases
-its artifacts on 2026-10-04, after the deadline.
+has been measured against. The [AIP-Bench](https://arxiv.org/abs/2607.21824) authors have
+published [14 scenario descriptions](https://huggingface.co/datasets/anonymos-2321135/aip-bench),
+but as of 2026-12-23 we found no public release of the exploit code and exact code
+locations planned for 2026-10-04. We have not run it.
 
 This is the closest honest substitute, and it is a **method** rather than a number.
 Seventeen cases in [`bench/prereg.py`](bench/prereg.py) were written from the RBI
@@ -669,8 +671,7 @@ What the comparison *does* support: the baseline column is not invented.
 Presence-driven evaluation is the measured behaviour of the AP2 reference
 implementation at `e1ea56db`, reproduced end-to-end in
 [`scripts/spike_chain_e2e.py`](scripts/spike_chain_e2e.py). What it does *not*
-support: any claim about AIP-Bench, whose artifacts release 2026-10-04 and which
-we have not run.
+support: any claim about AIP-Bench, which we have not run.
 
 ---
 
