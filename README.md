@@ -29,7 +29,7 @@ the type system, not by convention. See [ADR-0001](docs/adr/0001-deterministic-m
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue.svg)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-711%20passing-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-729%20passing-brightgreen.svg)](tests/)
 [![Coverage](https://img.shields.io/badge/coverage-94%25-brightgreen.svg)](POSTMORTEM.md)
 
 > **We found two defects in Google's AP2 reference implementation while building
@@ -393,7 +393,7 @@ in a dispute can recompute the hash from the same facts in a different language.
 ## Status
 
 Honest, and updated as it changes. First build session, 2026-08-23.
-**711 tests**, all green. That number is asserted by a test, so it cannot drift.
+**729 tests**, all green. That number is asserted by a test, so it cannot drift.
 
 **Mutation score of the evaluator: 65.3%** (960 of 1,470 mutants killed, 2026-11-09).
 A weekly job ([`mutation.yml`](.github/workflows/mutation.yml), also on any pull request that
@@ -540,9 +540,11 @@ inflate the average with a number that means nothing.
 The latency line above is 21 samples, so its p95 and p99 are tail observations of a
 very small set rather than percentiles worth quoting — `pramana bench` now says so in
 its own output. The defensible figure is the 500-run harness in
-[POSTMORTEM.md](POSTMORTEM.md#latency), and both are **`MemoryStore`** numbers: the only
-durable backend shipped, `JsonlStore`, re-reads the whole ledger on every append and
-costs 22 ms at depth 2000. That is an open item, not a measured claim.
+[POSTMORTEM.md](POSTMORTEM.md#latency), and both are **`MemoryStore`** numbers. The
+durable backend, `JsonlStore`, adds about 17 ms per decision (p50, 200 appends on a Windows
+laptop SSD), the same at depth 0 and at depth 2000. Nearly all of it is waiting for the
+record to reach the disk before an authorisation is returned. Writers on one machine,
+threads or processes, take turns through a file lock.
 
 **Read the limitation before quoting the number.** We wrote these cases and we
 wrote the gate; 0% ASR against a suite authored by the defence's own authors is a

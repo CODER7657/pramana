@@ -9,11 +9,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
+import sys
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
+from pramana.kernel.ledger import chain_log
 from pramana.kernel.ledger.chain_log import (
     GENESIS_HASH,
     EvidenceLedger,
@@ -292,6 +296,164 @@ class TestJsonlStore:
         ledger = EvidenceLedger(JsonlStore(blocker / "nested" / "ledger.jsonl"))
         with pytest.raises(LedgerUnavailableError):
             ledger.append(verdict())
+
+
+# ---------------------------------------------------------------------------
+# Several writers, and writes that were cut short
+# ---------------------------------------------------------------------------
+
+WRITER = """
+import sys
+from pramana.cli import _legitimate
+from pramana.kernel.ledger.chain_log import EvidenceLedger, JsonlStore
+ledger = EvidenceLedger(JsonlStore(sys.argv[1]))
+for _ in range(15):
+    ledger.append(_legitimate())
+"""
+
+
+class TestConcurrentWriters:
+    @pytest.mark.parametrize("kind", ["memory", "jsonl", "jsonl-separate"])
+    def test_threads_keep_one_chain(self, tmp_path: Path, kind: str) -> None:
+        path = tmp_path / "ledger.jsonl"
+        shared = EvidenceLedger(MemoryStore() if kind == "memory" else JsonlStore(path))
+        start = threading.Barrier(6)
+
+        def work() -> None:
+            ledger = (
+                EvidenceLedger(JsonlStore(path)) if kind == "jsonl-separate" else shared
+            )
+            start.wait()
+            for _ in range(10):
+                ledger.append(verdict())
+
+        threads = [threading.Thread(target=work) for _ in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=60)
+        checked = EvidenceLedger(JsonlStore(path)) if kind != "memory" else shared
+        assert checked.verify() == 60
+
+    def test_processes_keep_one_chain(self, tmp_path: Path) -> None:
+        path = tmp_path / "ledger.jsonl"
+        writers = [
+            subprocess.Popen([sys.executable, "-c", WRITER, str(path)])  # noqa: S603
+            for _ in range(3)
+        ]
+        assert [w.wait(timeout=60) for w in writers] == [0, 0, 0]
+        assert EvidenceLedger(JsonlStore(path)).verify() == 45
+
+    def test_a_held_lock_is_unavailable_and_not_a_hang(self, tmp_path: Path) -> None:
+        path = tmp_path / "ledger.jsonl"
+        blocked = EvidenceLedger(JsonlStore(path, lock_timeout_s=0.05))
+        with (
+            JsonlStore(path).exclusive(),
+            pytest.raises(LedgerUnavailableError, match="locked"),
+        ):
+            blocked.append(verdict())
+        blocked.append(verdict())
+        assert blocked.verify() == 1
+
+
+    def test_a_stalled_thread_does_not_hold_up_the_rest(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(chain_log, "_LOCK_TIMEOUT_S", 0.05)
+        entered, release = threading.Event(), threading.Event()
+
+        class StalledStore(MemoryStore):
+            def append(self, record: LedgerRecord) -> None:
+                entered.set()
+                release.wait(30)
+                super().append(record)
+
+        ledger = EvidenceLedger(StalledStore())
+        stalled = threading.Thread(target=ledger.append, args=(verdict(),))
+        stalled.start()
+        assert entered.wait(30)
+        try:
+            with pytest.raises(LedgerUnavailableError, match="another thread"):
+                ledger.append(verdict())
+        finally:
+            release.set()
+            stalled.join(timeout=30)
+        assert ledger.append(verdict()).sequence == 1
+
+
+class TestInterruptedWrites:
+    def _ledger(self, path: Path, n: int = 3) -> EvidenceLedger:
+        ledger = EvidenceLedger(JsonlStore(path))
+        for _ in range(n):
+            ledger.append(verdict())
+        return ledger
+
+    def test_an_incomplete_line_is_set_aside_not_lost(self, tmp_path: Path) -> None:
+        path = tmp_path / "ledger.jsonl"
+        ledger = self._ledger(path)
+        whole = path.read_bytes()
+        last = whole.splitlines(keepends=True)[-1]
+        path.write_bytes(whole[:-40])
+        ledger.append(verdict())
+        assert ledger.verify() == 3
+        torn = tmp_path / "ledger.jsonl.torn"
+        assert torn.read_bytes() == last[:-40] + b"\n"
+
+    def test_a_record_that_only_lost_its_newline_is_kept(self, tmp_path: Path) -> None:
+        path = tmp_path / "ledger.jsonl"
+        ledger = self._ledger(path)
+        path.write_bytes(path.read_bytes().rstrip(b"\n"))
+        ledger.append(verdict())
+        assert ledger.verify() == 4
+        assert not (tmp_path / "ledger.jsonl.torn").exists()
+
+    def test_a_first_write_cut_short_restarts_at_genesis(self, tmp_path: Path) -> None:
+        path = tmp_path / "ledger.jsonl"
+        path.write_bytes(b'{"decision": "al')
+        assert EvidenceLedger(JsonlStore(path)).append(verdict()).sequence == 0
+
+    def test_a_write_that_never_reached_the_disk_is_withdrawn(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The payment is rejected, so no "allow" may stay in the chain."""
+        path = tmp_path / "ledger.jsonl"
+        ledger = self._ledger(path)
+        before = path.read_bytes()
+
+        def disk_full(_fd: int) -> None:
+            raise OSError(28, "No space left on device")
+
+        with monkeypatch.context() as m:
+            m.setattr(chain_log.os, "fsync", disk_full)
+            with pytest.raises(LedgerUnavailableError):
+                ledger.append(verdict())
+        assert path.read_bytes() == before
+        kept = json.loads((tmp_path / "ledger.jsonl.torn").read_bytes())
+        assert kept["sequence"] == 3
+        assert ledger.append(verdict()).sequence == 3
+        assert ledger.verify() == 4
+
+    @pytest.mark.parametrize("trailing", [b"", b"  ", b"\n  "])
+    def test_a_damaged_finished_line_is_never_repaired(
+        self, tmp_path: Path, trailing: bytes
+    ) -> None:
+        """It ends in a newline, so it is not an interrupted write of ours."""
+        path = tmp_path / "ledger.jsonl"
+        ledger = self._ledger(path)
+        damaged = path.read_bytes() + b'{"decision": "allow"}\n' + trailing
+        path.write_bytes(damaged)
+        with pytest.raises(LedgerIntegrityError, match="unparseable"):
+            ledger.append(verdict())
+        assert path.read_bytes() == damaged
+
+    @pytest.mark.parametrize("size", [10, 8191, 8192, 8193, 30_000])
+    def test_last_finds_a_record_of_any_length(self, tmp_path: Path, size: int) -> None:
+        ledger = self._ledger(tmp_path / "ledger.jsonl", 2)
+        ledger.append(verdict(policy="p" * size))
+        last = ledger.store.last()
+        assert last is not None
+        assert last.sequence == 2
+        assert last.verdict["policy_version"] == "p" * size
 
 
 # ---------------------------------------------------------------------------
