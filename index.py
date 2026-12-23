@@ -8,6 +8,7 @@ import os
 import tempfile
 from pathlib import Path
 
+from pramana.demo.shop import router as demo_router
 from pramana.gateway.app import default_app
 
 LEDGER = Path(tempfile.gettempdir()) / "pramana-ledger.jsonl"
@@ -15,3 +16,5 @@ LEDGER = Path(tempfile.gettempdir()) / "pramana-ledger.jsonl"
 os.environ.setdefault("PRAMANA_LEDGER", str(LEDGER))
 
 app = default_app()
+# The simulated checkout belongs to the demo site, not to the gate people install.
+app.include_router(demo_router)

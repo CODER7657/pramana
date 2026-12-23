@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- Simulated checkout on the demo site: one agent request, decided by AP2's checks alone and by
+  PRAMANA, side by side. It is not part of the installed gate.
+
 ### Fixed
 - Evidence ledger: two writers could take the same sequence number and break the chain.
   Appending is now one locked step, across threads and across processes on one machine.

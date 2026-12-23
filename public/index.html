@@ -45,7 +45,7 @@
   .top nav { display: flex; gap: 8px; font-size: 13px; }
   .top nav a { color: var(--muted); text-decoration: none; white-space: nowrap; padding: 12px 6px; }
   .top nav a:hover { color: var(--ink); text-decoration: underline; }
-  @media (max-width: 560px) { .brand span { display: none; } .top nav { gap: 2px; } }
+  @media (max-width: 560px) { .brand span, .top nav .wide { display: none; } .top nav { gap: 2px; } }
 
   header.intro { padding: clamp(40px, 8vw, 96px) 0 clamp(32px, 5vw, 56px); }
   header.intro .head { grid-column: 1 / -1; }
@@ -115,9 +115,10 @@
 <div class="top"><div class="wrap">
   <div class="brand">PRAMANA<span>Verification gate</span></div>
   <nav aria-label="Links">
-    <a href="/docs">API docs</a>
-    <a href="/policy.html">Policy reference</a>
-    <a href="/v1/policy">Policy JSON</a>
+    <a href="/checkout.html">Checkout demo</a>
+    <a class="wide" href="/docs">API docs</a>
+    <a href="/policy.html">Policy<span class="wide"> reference</span></a>
+    <a class="wide" href="/v1/policy">Policy JSON</a>
     <a href="https://github.com/CODER7657/pramana">Source</a>
   </nav>
 </div></div>
@@ -133,7 +134,6 @@
     <ul class="meta" aria-label="Facts">
       <li>Policy <b>rbi-in@1</b></li>
       <li>Verdict in <b>~2 ms</b></li>
-      <li><b>707</b> tests</li>
       <li><b>200</b> allow · <b>403</b> reject</li>
     </ul>
     <p class="lede">PRAMANA sits between an AI shopping agent and checkout. It reaches a verdict without any model on the money path. An obligation that was never evaluated blocks exactly as hard as one that failed.</p>
