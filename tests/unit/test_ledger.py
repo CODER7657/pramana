@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from pramana.kernel.ledger import chain_log
 from pramana.kernel.ledger.chain_log import (
     GENESIS_HASH,
     EvidenceLedger,
@@ -355,6 +356,31 @@ class TestConcurrentWriters:
         assert blocked.verify() == 1
 
 
+    def test_a_stalled_thread_does_not_hold_up_the_rest(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(chain_log, "_LOCK_TIMEOUT_S", 0.05)
+        entered, release = threading.Event(), threading.Event()
+
+        class StalledStore(MemoryStore):
+            def append(self, record: LedgerRecord) -> None:
+                entered.set()
+                release.wait(30)
+                super().append(record)
+
+        ledger = EvidenceLedger(StalledStore())
+        stalled = threading.Thread(target=ledger.append, args=(verdict(),))
+        stalled.start()
+        assert entered.wait(30)
+        try:
+            with pytest.raises(LedgerUnavailableError, match="another thread"):
+                ledger.append(verdict())
+        finally:
+            release.set()
+            stalled.join(timeout=30)
+        assert ledger.append(verdict()).sequence == 1
+
+
 class TestInterruptedWrites:
     def _ledger(self, path: Path, n: int = 3) -> EvidenceLedger:
         ledger = EvidenceLedger(JsonlStore(path))
@@ -386,11 +412,35 @@ class TestInterruptedWrites:
         path.write_bytes(b'{"decision": "al')
         assert EvidenceLedger(JsonlStore(path)).append(verdict()).sequence == 0
 
-    def test_a_damaged_finished_line_is_never_repaired(self, tmp_path: Path) -> None:
+    def test_a_write_that_never_reached_the_disk_is_withdrawn(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The payment is rejected, so no "allow" may stay in the chain."""
+        path = tmp_path / "ledger.jsonl"
+        ledger = self._ledger(path)
+        before = path.read_bytes()
+
+        def disk_full(_fd: int) -> None:
+            raise OSError(28, "No space left on device")
+
+        with monkeypatch.context() as m:
+            m.setattr(chain_log.os, "fsync", disk_full)
+            with pytest.raises(LedgerUnavailableError):
+                ledger.append(verdict())
+        assert path.read_bytes() == before
+        kept = json.loads((tmp_path / "ledger.jsonl.torn").read_bytes())
+        assert kept["sequence"] == 3
+        assert ledger.append(verdict()).sequence == 3
+        assert ledger.verify() == 4
+
+    @pytest.mark.parametrize("trailing", [b"", b"  ", b"\n  "])
+    def test_a_damaged_finished_line_is_never_repaired(
+        self, tmp_path: Path, trailing: bytes
+    ) -> None:
         """It ends in a newline, so it is not an interrupted write of ours."""
         path = tmp_path / "ledger.jsonl"
         ledger = self._ledger(path)
-        damaged = path.read_bytes() + b'{"decision": "allow"}\n'
+        damaged = path.read_bytes() + b'{"decision": "allow"}\n' + trailing
         path.write_bytes(damaged)
         with pytest.raises(LedgerIntegrityError, match="unparseable"):
             ledger.append(verdict())

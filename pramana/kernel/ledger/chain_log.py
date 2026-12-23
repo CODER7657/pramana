@@ -225,6 +225,28 @@ class JsonlStore:
             finally:
                 _unlock(fh)
 
+    def _withdraw(self, size: int) -> None:
+        """Take back a record whose write failed, keeping a copy aside.
+
+        The caller is about to reject. An "allow" left in the chain would be
+        evidence of a decision nobody was given.
+        """
+        try:
+            if not self.path.is_file() or self.path.stat().st_size <= size:
+                return
+            with self.path.open("r+b") as fh:
+                fh.seek(size)
+                left = fh.read()
+                fh.truncate(size)
+            with self._torn_path.open("ab") as fh:
+                fh.write(left.rstrip(b"\n") + b"\n")
+        except OSError:
+            logger.exception("could not withdraw a failed write from %s", self.path)
+
+    @property
+    def _torn_path(self) -> Path:
+        return self.path.with_name(self.path.name + ".torn")
+
     def _repair_torn_tail(self) -> None:
         """Deal with a last line that has no newline: a write that was cut short.
 
@@ -237,15 +259,14 @@ class JsonlStore:
         """
         try:
             tail, start = self._last_line()
-            if not tail or tail.endswith(b"\n"):
+            if not tail or b"\n" in tail:
                 return
             if _parse(tail) is not None:
                 with self.path.open("ab") as fh:
                     fh.write(b"\n")
                     _sync(fh)
                 return
-            torn_path = self.path.with_name(self.path.name + ".torn")
-            with torn_path.open("ab") as fh:
+            with self._torn_path.open("ab") as fh:
                 fh.write(tail + b"\n")
                 _sync(fh)
             with self.path.open("r+b") as fh:
@@ -255,7 +276,7 @@ class JsonlStore:
             raise LedgerUnavailableError(
                 f"cannot repair {self.path}: {exc}"
             ) from exc
-        logger.warning("interrupted ledger write moved to %s", torn_path)
+        logger.warning("interrupted ledger write moved to %s", self._torn_path)
 
     def _last_line(self) -> tuple[bytes, int]:
         """The last non-blank line and its offset, reading back from the end."""
@@ -279,9 +300,14 @@ class JsonlStore:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             line = json.dumps(record.to_dict(), sort_keys=True, ensure_ascii=False)
-            with self.path.open("ab") as fh:
-                fh.write(line.encode("utf-8") + b"\n")
-                _sync(fh)
+            size = self.path.stat().st_size if self.path.is_file() else 0
+            try:
+                with self.path.open("ab") as fh:
+                    fh.write(line.encode("utf-8") + b"\n")
+                    _sync(fh)
+            except OSError:
+                self._withdraw(size)
+                raise
         except OSError as exc:
             raise LedgerUnavailableError(
                 f"cannot append to {self.path}: {exc}"
@@ -367,9 +393,17 @@ class EvidenceLedger:
         would no longer verify. A store shared between processes takes part by
         offering ``exclusive()``.
         """
+        if not self._lock.acquire(timeout=_LOCK_TIMEOUT_S):
+            raise LedgerUnavailableError("another thread is still writing")
+        try:
+            return self._append_exclusively(verdict)
+        finally:
+            self._lock.release()
+
+    def _append_exclusively(self, verdict: Verdict) -> LedgerRecord:
         exclusive = getattr(self.store, "exclusive", None)
         held: AbstractContextManager[None] = exclusive() if exclusive else nullcontext()
-        with self._lock, held:
+        with held:
             return self._append(verdict)
 
     def _append(self, verdict: Verdict) -> LedgerRecord:
