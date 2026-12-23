@@ -155,7 +155,7 @@ def render(outcomes: tuple[PreregOutcome, ...]) -> str:
     lines += [
         "",
         "  A genuinely held-out set needs a different author or production",
-        "  traffic. AIP-Bench releases 2026-10-04. Neither is available yet,",
+        "  traffic. AIP-Bench has public scenarios, but we have not run it,",
         "  and this is not a substitute for either.",
     ]
     return "\n".join(lines)
