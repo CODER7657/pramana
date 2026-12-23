@@ -14,21 +14,21 @@ The AP2 delegation chain itself.
 
 The AP2 delegation chain verifies: every hop's signature is valid, cnf binding holds, and the presentation matches the expected audience.
 
-- **Evaluated by:** [`ap2 adapter`](../pramana/adapters/ap2.py#L222)
+- **Evaluated by:** [`ap2 adapter`](../pramana/adapters/ap2.py#L257)
 
 ### `chain.nonce_fresh`
 
 The presentation nonce has not been seen before. Requires state AP2 deliberately does not hold; without it, replay is unenforceable.
 
 - **window_seconds:** 900
-- **Evaluated by:** [`ap2_chain adapter`](../pramana/adapters/ap2_chain.py#L264)
+- **Evaluated by:** [`ap2_chain adapter`](../pramana/adapters/ap2_chain.py#L269)
 
 ### `chain.disclosures_pinned`
 
 Every constraint the policy requires is actually PRESENT in the presented mandate. This is the control for the withheld-constraint finding: AP2 evaluates what is disclosed, so an absent cap yields no violation. Absence here is INDETERMINATE, which rejects.
 
 - **required_constraints:** payment.budget, payment.allowed_payees
-- **Evaluated by:** [`ap2 adapter`](../pramana/adapters/ap2.py#L224)
+- **Evaluated by:** [`ap2 adapter`](../pramana/adapters/ap2.py#L259)
 
 ## Mandate conformance
 
@@ -38,19 +38,19 @@ Limits the user chose and signed.
 
 Cumulative spend against the user's signed cap. Requires the persisted MandateContext that AP2 defines but never stores.
 
-- **Evaluated by:** [`ap2_chain adapter`](../pramana/adapters/ap2_chain.py#L204)
+- **Evaluated by:** [`ap2_chain adapter`](../pramana/adapters/ap2_chain.py#L205)
 
 ### `mandate.payee_in_scope`
 
 The payee appears in the mandate's allowed-payee list.
 
-- **Evaluated by:** [`ap2_chain adapter`](../pramana/adapters/ap2_chain.py#L219)
+- **Evaluated by:** [`ap2_chain adapter`](../pramana/adapters/ap2_chain.py#L220)
 
 ### `mandate.not_expired`
 
 The mandate's validity window covers the execution date.
 
-- **Evaluated by:** [`ap2_chain adapter`](../pramana/adapters/ap2_chain.py#L226)
+- **Evaluated by:** [`ap2_chain adapter`](../pramana/adapters/ap2_chain.py#L227)
 
 ## Merchant rules
 
@@ -61,7 +61,7 @@ Rules that bind even when the mandate allows more.
 The purchase category is one this merchant accepts from agents. Merchant policy binds even where the mandate is permissive.
 
 - **blocked_categories:** gambling, crypto
-- **Evaluated by:** [`ap2_chain adapter`](../pramana/adapters/ap2_chain.py#L233)
+- **Evaluated by:** [`ap2_chain adapter`](../pramana/adapters/ap2_chain.py#L234)
 
 ## RBI e-mandate framework
 

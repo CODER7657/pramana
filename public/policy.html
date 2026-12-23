@@ -29,38 +29,38 @@ a{color:var(--accent)}a:focus-visible{outline:2px solid var(--accent);outline-of
 <p class="lede">The AP2 delegation chain itself.</p>
 <article id="chain.verified"><div class="id">chain.verified</div>
 <p>The AP2 delegation chain verifies: every hop&#x27;s signature is valid, cnf binding holds, and the presentation matches the expected audience.</p><dl>
-<dt>Evaluated by</dt><dd><a href="https://github.com/CODER7657/pramana/blob/main/pramana/adapters/ap2.py#L222"><code>ap2 adapter</code></a></dd>
+<dt>Evaluated by</dt><dd><a href="https://github.com/CODER7657/pramana/blob/main/pramana/adapters/ap2.py#L257"><code>ap2 adapter</code></a></dd>
 </dl></article>
 <article id="chain.nonce_fresh"><div class="id">chain.nonce_fresh</div>
 <p>The presentation nonce has not been seen before. Requires state AP2 deliberately does not hold; without it, replay is unenforceable.</p><dl>
 <dt>window_seconds</dt><dd>900</dd>
-<dt>Evaluated by</dt><dd><a href="https://github.com/CODER7657/pramana/blob/main/pramana/adapters/ap2_chain.py#L264"><code>ap2_chain adapter</code></a></dd>
+<dt>Evaluated by</dt><dd><a href="https://github.com/CODER7657/pramana/blob/main/pramana/adapters/ap2_chain.py#L269"><code>ap2_chain adapter</code></a></dd>
 </dl></article>
 <article id="chain.disclosures_pinned"><div class="id">chain.disclosures_pinned</div>
 <p>Every constraint the policy requires is actually PRESENT in the presented mandate. This is the control for the withheld-constraint finding: AP2 evaluates what is disclosed, so an absent cap yields no violation. Absence here is INDETERMINATE, which rejects.</p><dl>
 <dt>required_constraints</dt><dd>payment.budget, payment.allowed_payees</dd>
-<dt>Evaluated by</dt><dd><a href="https://github.com/CODER7657/pramana/blob/main/pramana/adapters/ap2.py#L224"><code>ap2 adapter</code></a></dd>
+<dt>Evaluated by</dt><dd><a href="https://github.com/CODER7657/pramana/blob/main/pramana/adapters/ap2.py#L259"><code>ap2 adapter</code></a></dd>
 </dl></article>
 <h2>Mandate conformance</h2>
 <p class="lede">Limits the user chose and signed.</p>
 <article id="mandate.budget"><div class="id">mandate.budget</div>
 <p>Cumulative spend against the user&#x27;s signed cap. Requires the persisted MandateContext that AP2 defines but never stores.</p><dl>
-<dt>Evaluated by</dt><dd><a href="https://github.com/CODER7657/pramana/blob/main/pramana/adapters/ap2_chain.py#L204"><code>ap2_chain adapter</code></a></dd>
+<dt>Evaluated by</dt><dd><a href="https://github.com/CODER7657/pramana/blob/main/pramana/adapters/ap2_chain.py#L205"><code>ap2_chain adapter</code></a></dd>
 </dl></article>
 <article id="mandate.payee_in_scope"><div class="id">mandate.payee_in_scope</div>
 <p>The payee appears in the mandate&#x27;s allowed-payee list.</p><dl>
-<dt>Evaluated by</dt><dd><a href="https://github.com/CODER7657/pramana/blob/main/pramana/adapters/ap2_chain.py#L219"><code>ap2_chain adapter</code></a></dd>
+<dt>Evaluated by</dt><dd><a href="https://github.com/CODER7657/pramana/blob/main/pramana/adapters/ap2_chain.py#L220"><code>ap2_chain adapter</code></a></dd>
 </dl></article>
 <article id="mandate.not_expired"><div class="id">mandate.not_expired</div>
 <p>The mandate&#x27;s validity window covers the execution date.</p><dl>
-<dt>Evaluated by</dt><dd><a href="https://github.com/CODER7657/pramana/blob/main/pramana/adapters/ap2_chain.py#L226"><code>ap2_chain adapter</code></a></dd>
+<dt>Evaluated by</dt><dd><a href="https://github.com/CODER7657/pramana/blob/main/pramana/adapters/ap2_chain.py#L227"><code>ap2_chain adapter</code></a></dd>
 </dl></article>
 <h2>Merchant rules</h2>
 <p class="lede">Rules that bind even when the mandate allows more.</p>
 <article id="merchant.category_allowed"><div class="id">merchant.category_allowed</div>
 <p>The purchase category is one this merchant accepts from agents. Merchant policy binds even where the mandate is permissive.</p><dl>
 <dt>blocked_categories</dt><dd>gambling, crypto</dd>
-<dt>Evaluated by</dt><dd><a href="https://github.com/CODER7657/pramana/blob/main/pramana/adapters/ap2_chain.py#L233"><code>ap2_chain adapter</code></a></dd>
+<dt>Evaluated by</dt><dd><a href="https://github.com/CODER7657/pramana/blob/main/pramana/adapters/ap2_chain.py#L234"><code>ap2_chain adapter</code></a></dd>
 </dl></article>
 <h2>RBI e-mandate framework</h2>
 <p class="lede">Rules no mandate can waive.</p>

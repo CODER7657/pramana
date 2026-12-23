@@ -52,7 +52,7 @@ downstream, a provider outage costs an explanation, not a payment.
 
 | | |
 | --- | --- |
-| Tests | 786 |
+| Tests | 908 |
 | Statement coverage | **95%** |
 | `pramana/kernel/gate.py` | 100% |
 | `pramana/kernel/verdict.py` | 99% |
@@ -391,10 +391,13 @@ Ordered by what we would do first, not by how impressive it sounds.
 6. **Catalogue integrity (RC-1).** Currently caught only through merchant policy.
    A real content-integrity scanner is unbuilt and the benchmark says so.
 
-7. **The gaps `python -m bench.aip_run` found.** The replay store is per process and has no
-   lock, the gate keeps no running total for a budget, it cannot tell when the caller's key
-   provider skipped certificate checks, and a changed destination passes if the payee id does
-   not change. None is fixed. The README lists each one.
+7. **What is left after `python -m bench.aip_run`.** It first ran with five attacks getting
+   through, and `Ap2Gate` now stops those. Writing it turned up two holes the scenarios had not
+   covered: a later agent could replace a hidden cap with its own, and a signed limit the policy
+   does not name could be hidden. An independent review then broke the new gate twice, on the
+   budget and on replay, after all its own tests had passed. Still open: gates on different machines do not
+   share state, certificates are not checked for revocation, and `POST /v1/evaluate` still
+   believes its caller and has no login.
 
 ---
 

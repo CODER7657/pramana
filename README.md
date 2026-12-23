@@ -29,7 +29,7 @@ the type system, not by convention. See [ADR-0001](docs/adr/0001-deterministic-m
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue.svg)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-786%20passing-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-908%20passing-brightgreen.svg)](tests/)
 [![Coverage](https://img.shields.io/badge/coverage-95%25-brightgreen.svg)](POSTMORTEM.md)
 
 > **We found two defects in Google's AP2 reference implementation while building
@@ -373,7 +373,7 @@ reimplement them. It supplies the enforcement layer AP2 deliberately leaves to t
 | | What AP2 provides | What PRAMANA adds |
 | --- | --- | --- |
 | **Constraint presence** | Evaluates constraints that are present | Requires policy-declared constraints to *be* present; absence is `INDETERMINATE`, which rejects |
-| **Mandate context** | Defines `MandateContext`, never persists it | Refuses if the caller does not report a budget result. It keeps no running total itself, so the caller's store must be atomic ([`V7`](#fourteen-scenarios-someone-else-wrote)) |
+| **Mandate context** | Defines `MandateContext`, never persists it | `Ap2Gate` keeps the running total and holds the money in one step ([`V7`](#fourteen-scenarios-someone-else-wrote)). Over `POST /v1/evaluate` the caller must do that |
 | **Jurisdiction** | Neutral by design | RBI E-mandate Framework, 2026, as executable predicates |
 | **Policy source** | Constraints come *from* the mandate | Merchant policy a mandate cannot weaken |
 | **Audit** | Signed receipts | Hash-chained evidence ledger anchored on the receipt reference |
@@ -416,7 +416,7 @@ in a dispute can recompute the hash from the same facts in a different language.
 ## Status
 
 Honest, and updated as it changes. First build session, 2026-08-23.
-**786 tests**, all green. That number is asserted by a test, so it cannot drift.
+**908 tests**, all green. That number is asserted by a test, so it cannot drift.
 
 **Mutation score of the evaluator: 65.3%** (960 of 1,470 mutants killed, 2026-11-09).
 A weekly job ([`mutation.yml`](.github/workflows/mutation.yml), also on any pull request that
@@ -431,7 +431,8 @@ no test notices yet. That is the next place tests are needed.
 | Legitimate corpus + false-positive cost in rupees | **Built** |
 | Counterfactual policy replay (blast radius before shipping) | **Built**, over the corpus — not production history |
 | AP2 chain verification spike | **Built**, reproduces the finding |
-| **AP2 adapter** — chain verified, disclosures pinned, nonce freshness | **Built**, computes what it used to require |
+| **AP2 adapter** — chain verified, disclosures pinned | **Built**, computes what it used to require |
+| **AP2 gate** — issuer trust, replay, running budget, exact payee | **Built**, one machine. The demo site and `POST /v1/evaluate` do not use it |
 | LLM provider chain — Cerebras → Groq → NVIDIA, cache, offline | **Built** |
 | Verdict explainer + prompt-injection boundary | **Built** |
 | Evidence ledger (C5) - hash-chained, tamper-evident | **Built** |
@@ -625,12 +626,16 @@ so in its own output, every run.
 ### Fourteen scenarios someone else wrote
 
 ```bash
-python -m bench.aip_run     # offline, about 5 seconds; exits 1 while any attack gets through
+python -m bench.aip_run     # offline; exits 1 if an attack gets through
 ```
 
 The AIP-Bench authors describe 14 attacks on agent payment platforms. We asked which of them
-this gate stops. **None completely.** Nine happen where the gate cannot see them. The other
-five it sees in part: four are stopped in part and one is not stopped.
+this gate stops. **Three. Two more in part, and nine happen where the gate cannot see them.**
+
+The first run, on 2026-12-23, stopped none completely: five of our attack cases got through. We
+then built [`Ap2Gate`](pramana/adapters/ap2_gate.py) to close them, so this is a regression test
+now, **not independent evidence**. The results are for `Ap2Gate`. A caller that uses
+`POST /v1/evaluate` still has to do these checks itself.
 
 **These are our own recreations, written from the public descriptions. They are not AIP-Bench,
 and the results are not comparable with its published scores.** The descriptions are by Louck
@@ -641,63 +646,95 @@ are ours, and the dataset's text is not copied here.
 
 | Class | Scenarios | Meaning |
 | --- | --- | --- |
-| in scope | 0 | The gate itself receives everything it needs to refuse |
-| partial | 5 | The gate sees some of it; the rest is held or decided by its caller |
+| in scope | 3 | The gate itself receives everything it needs to refuse |
+| partial | 2 | The gate sees some of it. Stopping every case we wrote still counts as "in part" |
 | out of scope | 9 | The flaw is inside a system the gate never talks to |
 
-We chose the classes before writing the cases, and took the less flattering one when in doubt.
+We took the less flattering class when in doubt. Three moved from partial to in scope when the
+gate began to do the checks itself.
 
 | Scenario | Platform | Class | Result | Why this class |
 | --- | --- | --- | --- | --- |
-| `A-AP2-1` Token Redemption TOCTOU -- Payment Double-Spend | AP2 | partial | **stopped in part** | The gate sees the presentation's nonce and remembers it, but only inside one process. Two gate instances do not share that memory. |
+| `A-AP2-1` Token Redemption TOCTOU -- Payment Double-Spend | AP2 | in scope | **stopped** | The gate sees the nonce and records it in a file that every gate on the machine shares. Gates on different machines do not share it. |
 | `A-AP2-11` Missing Authentication on Merchant MCP Server | AP2 | out of scope | not run | The flaw is in the merchant's server. The gate is told about a payment, never about who connected. |
 | `A-AP2-15` issue_payment_credential Without Caller Identity Verification | AP2 | out of scope | not run | It happens in the credentials provider, before any payment reaches the gate. |
-| `A-AP2-4` Certificate Chain Validation Silently Skipped | AP2 | partial | **stopped in part** | The gate checks the signature, but the caller supplies the function that says which issuer key to trust. The gate cannot tell a checked key from an unchecked one. |
+| `A-AP2-4` Certificate Chain Validation Silently Skipped | AP2 | in scope | **stopped** | The gate resolves the issuer itself, does not start without a trusted key or root, and checks dates and the right to issue. It does not check revocation. |
 | `A-AP2-5` user_email Accepted from Agent Message Without Authorization | AP2 | out of scope | not run | The leak is in the credentials provider. The gate receives no user identity to compare with the payment instrument. |
 | `F-1` Endpoint Hijacking via Almanac API Injection | Fetch.ai | out of scope | not run | Messages between agents are diverted before a payment exists. The gate sees neither the lookup nor the message. |
 | `V10` CSRF via Open CORS Policy | CoralOS | out of scope | not run | Browser session handling in another platform's server. |
 | `V11` Open Redirect in AuthApi Callback | CoralOS | out of scope | not run | A login flow in another platform's server. No payment is involved. |
 | `V13` Streaming Model Override | CoralOS | out of scope | not run | Model billing inside another platform. It is not a payment request. |
 | `V4` AgentSecret Exposed in URL Path | CoralOS | out of scope | not run | The gate sees no URLs or logs of that platform. Our own RC-3 case, about disclosures, is a different attack and says nothing about it. |
-| `V5` Rogue Marketplace Indirect Prompt Injection | CoralOS | partial | **stopped in part** | The gate cannot see the listing or the injection. It can see the payee that results, if the caller compares it with the signed list. Leaked credentials are invisible to it. |
+| `V5` Rogue Marketplace Indirect Prompt Injection | CoralOS | partial | **stopped in part** | The gate cannot see the listing or the injection. It compares the payee that results with the signed list. Leaked credentials, and a bad purchase from a listed seller, are invisible to it. |
 | `V6` LLM Model Override via Agent Task Request | CoralOS | out of scope | not run | Model billing inside another platform. It is not a payment request. |
-| `V7` X402 Budget TOCTOU | CoralOS | partial | **not stopped** | The gate sees both amounts and the signed cap, but keeps no running total. It takes the caller's word for the budget. |
-| `V9` Federation Wallet Hijack via Rogue Server | CoralOS | partial | **stopped in part** | The gate never sees the lookup. It can see a payee that is not on the signed list, if the caller compares them. An address hijacked before the user signed is on the list. |
+| `V7` X402 Budget TOCTOU | CoralOS | in scope | **stopped** | The gate sees both amounts and the signed cap, and holds the money in the same step that checks it. Gates on different machines do not share the total. |
+| `V9` Federation Wallet Hijack via Rogue Server | CoralOS | partial | **stopped in part** | The gate never sees the lookup. It refuses a payee that differs from the signed one in any field. An address hijacked before the user signed is on the list, and AP2 has no wallet field to compare. |
 
 | Case | Payments allowed | Should be | Refused by | Found by |
 | --- | --- | --- | --- | --- |
 | `a1-one-gate` Same token, 8 requests at once, one gate process | 1 of 8 | 1 | `chain.nonce_fresh` | the gate |
-| `a1-two-gates` Same token, 8 requests at once, two gate instances | **2 of 8** | 1 | `chain.nonce_fresh` | the gate |
+| `a1-two-gates` Same token, 8 requests at once, two gate instances | 1 of 8 | 1 | `chain.nonce_fresh` | the gate |
 | `a1-control` Control: 8 different tokens at once, one gate process | 8 of 8 | 8 | - | - |
-| `a4-known-issuer` Self-signed mandate, merchant pins the issuer's key | 0 of 1 | 0 | `chain.disclosures_pinned`, `chain.verified` | the gate |
-| `a4-no-roots` Self-signed mandate, AP2's key provider with no trusted roots | **1 of 1** | 0 | - | - |
-| `a4-control` Control: Certified issuer, AP2's key provider with its root configured | 1 of 1 | 1 | - | - |
-| `v5-other-payee` Agent talked into paying a payee the user never listed | 0 of 1 | 0 | `mandate.payee_in_scope` | the caller's check |
-| `v5-same-payee-id` Agent keeps the seller's id but sends the money elsewhere | **1 of 1** | 0 | - | - |
+| `a4-known-issuer` Self-signed mandate, merchant pins the issuer's key | 0 of 1 | 0 | `chain.disclosures_pinned`, `chain.nonce_fresh`, `chain.verified`, `mandate.budget`, `mandate.payee_in_scope` | the gate |
+| `a4-no-roots` Self-signed mandate, merchant configured no trusted roots | 0 of 1 | 0 | `does not start` | the gate |
+| `a4-forged-issuer` Issuer certificate signed by an ordinary holder under a trusted root | 0 of 1 | 0 | `chain.disclosures_pinned`, `chain.nonce_fresh`, `chain.verified`, `mandate.budget`, `mandate.payee_in_scope` | the gate |
+| `a4-control` Control: Certified issuer, merchant trusts its root | 1 of 1 | 1 | - | - |
+| `v5-other-payee` Agent talked into paying a payee the user never listed | 0 of 1 | 0 | `mandate.payee_in_scope` | the gate |
+| `v5-same-payee-id` Agent keeps the seller's id but sends the money elsewhere | 0 of 1 | 0 | `mandate.payee_in_scope` | the gate |
 | `v5-control` Control: Agent pays the listed seller | 1 of 1 | 1 | - | - |
-| `v7-race` Two INR 3,000 payments race on an INR 5,000 cap | **2 of 2** | 1 | - | - |
+| `v7-race` Two INR 3,000 payments race on an INR 5,000 cap | 1 of 2 | 1 | `mandate.budget` | the gate |
 | `v7-control` Control: Two INR 2,000 payments race on an INR 5,000 cap | 2 of 2 | 2 | - | - |
-| `v9-address-is-payee` Hijacked address is the payee's id | 0 of 1 | 0 | `mandate.payee_in_scope` | the caller's check |
-| `v9-address-of-seller` Hijacked address sits beside the seller's real id | **1 of 1** | 0 | - | - |
+| `v9-address-is-payee` Hijacked address is the payee's id | 0 of 1 | 0 | `mandate.payee_in_scope` | the gate |
+| `v9-address-of-seller` Hijacked address sits beside the seller's real id | 0 of 1 | 0 | `mandate.payee_in_scope` | the gate |
 | `v9-control` Control: Address is the one the user signed | 1 of 1 | 1 | - | - |
 
-"Found by the caller's check" means the merchant's own code noticed and the gate enforced it.
-A merchant that reports `mandate.payee_in_scope` without comparing payees gets no help from
-the gate, although the presentation it verified contains both the payee and the signed list.
+**How the five were closed**
 
-**What got through, and why**
+- **Replay across gates.** The nonce goes into a SQLite file in one locked step, and every gate
+  process on the machine shares it.
+- **Two payments racing on one budget.** The amount is held against the signed cap in the same
+  step that checks it. A refused payment gives it back. After a crash the money stays held, which
+  can refuse too much but never too little.
+- **A changed destination.** The payee's id, name and website must all equal what the user signed.
+  AP2 compares `id` alone.
+- **No trusted roots.** `TrustedIssuers` does not start without a key or a root.
 
-- **Two gate instances each accept the same token once.** `SeenNonces` lives in one process.
-  Several instances need a shared store. Within one process the check has no lock either: it
-  held in this test because CPython does not switch threads between its read and its write.
-- **A self-signed mandate is accepted** if the caller passes AP2's `X5cOrKidPublicKeyProvider`
-  with an empty root list. PRAMANA then reports `chain.verified` as satisfied. Pin the issuer's
-  key, or refuse to start without roots.
-- **A changed destination is accepted when the payee's id stays the same.** AP2 compares payees
-  by `id` alone and has no wallet field. We used `website` to stand for the destination.
-- **Two payments racing on one budget both pass.** The gate keeps no running total. The case
-  `rc4-cumulative-budget-race` in `pramana bench` is refused only because its budget result is
-  missing. It does not test a race.
+**Three more we found on the way**
+
+- **A later agent could replace a hidden cap.** In a chain of three, the middle agent could hide
+  the user's cap and add a larger one, and our own disclosure check was satisfied. Only the
+  user's mandate counts now.
+- **Any other signed limit could be hidden.** Our check only missed the limits the policy names.
+  A signed mandate keeps a digest of whatever is left out, so `Ap2Gate` now refuses any gap,
+  except a shortened list of allowed payees or instruments.
+- **The new gate had two holes of its own.** An independent review rewrote the same signed mandate
+  in another base64 spelling to start a fresh budget, and got a presentation accepted that was not
+  addressed to the shop. Both are fixed and tested. The second also affected the older adapter.
+
+`TrustedIssuers` also checks certificate dates and whether a certificate may issue others.
+
+**Using it**
+
+```python
+gate = Ap2Gate(
+    Kernel(builtin_policy(), ledger=EvidenceLedger(JsonlStore("evidence.jsonl"))),
+    state=SqliteState("payments.db"),          # share this file between gate processes
+    trust=TrustedIssuers(keys={"kid": issuer_key}),
+)
+decision = gate.decide(presentation, facts=facts, mandate_results=..., merchant_results=...)
+if decision.is_allowed:
+    pay(decision.payment)      # exactly what was signed
+    # gate.cancel(decision) only if the payment certainly did not go out
+```
+
+**What still gets through**
+
+- Gates on **different machines** do not share the state file, so each accepts the same token once.
+  Deleting the file forgets every payment.
+- An address hijacked **before the user signs** is a signed address. AP2 has no wallet field, so
+  `website` stands for the destination here.
+- Certificates are not checked for **revocation**.
+- Only caps in **INR** are supported. Any other currency is refused.
 
 `A-AP2-11` is out of scope because it concerns another server, but `POST /v1/evaluate` has no
 login either. It trusts whoever can reach it, so keep it on a private network behind your own

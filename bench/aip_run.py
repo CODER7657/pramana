@@ -5,8 +5,7 @@
     python -m bench.aip_run --json
 
 Offline, and in a temporary directory. Exits 1 when an attack got through or a
-legitimate payment was refused, so today it exits 1: some of these attacks do get
-through, and that is the result.
+legitimate payment was refused.
 """
 
 from __future__ import annotations
@@ -35,7 +34,7 @@ from bench.aip_scenarios import (
 )
 from pramana.console import configure_stdout
 
-SUPPLIED_BY_CALLER = ("mandate.", "merchant.")
+SUPPLIED_BY_CALLER = ("mandate.not_expired", "merchant.")
 """Obligations the merchant reports. The gate enforces them but did not check them."""
 
 
@@ -73,6 +72,8 @@ class Report:
     outcomes: tuple[RouteOutcome, ...]
 
     def result(self, scenario: Scenario) -> Result:
+        """Stopping every case we wrote is still "in part" when the gate only sees
+        part of the scenario."""
         attacks = [
             o.correct
             for o in self.outcomes
@@ -80,7 +81,7 @@ class Report:
         ]
         if not attacks:
             return Result.NOT_RUN
-        if all(attacks):
+        if all(attacks) and scenario.scope is Scope.IN_SCOPE:
             return Result.STOPPED
         return Result.IN_PART if any(attacks) else Result.NOT_STOPPED
 
