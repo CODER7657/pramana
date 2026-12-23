@@ -29,7 +29,7 @@ the type system, not by convention. See [ADR-0001](docs/adr/0001-deterministic-m
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue.svg)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-991%20passing-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-1007%20passing-brightgreen.svg)](tests/)
 [![Coverage](https://img.shields.io/badge/coverage-95%25-brightgreen.svg)](POSTMORTEM.md)
 
 > **We found two defects in Google's AP2 reference implementation while building
@@ -447,7 +447,7 @@ in a dispute can recompute the hash from the same facts in a different language.
 ## Status
 
 Honest, and updated as it changes. First build session, 2026-08-23.
-**991 tests**, all green. That number is asserted by a test, so it cannot drift.
+**1007 tests**, all green. That number is asserted by a test, so it cannot drift.
 
 **Mutation score of the evaluator: 65.3%** (960 of 1,470 mutants killed, 2026-11-09).
 A weekly job ([`mutation.yml`](.github/workflows/mutation.yml), also on any pull request that

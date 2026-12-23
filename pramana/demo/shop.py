@@ -48,8 +48,8 @@ from pramana.adapters.ap2_chain import (
 )
 from pramana.adapters.ap2_gate import COMPUTED, Ap2Gate
 from pramana.adapters.ap2_trust import TrustedIssuers
-from pramana.gateway.app import TRACEPARENT_HEADER, evaluate_reported
-from pramana.gateway.models import EvaluateRequest
+from pramana.gateway.app import TRACEPARENT_HEADER, LimitedRoute, evaluate_reported
+from pramana.gateway.models import EvaluateRequest, SimulatedResponse
 from pramana.kernel.gate import GateResult, Kernel
 from pramana.kernel.ledger.chain_log import EvidenceLedger, MemoryStore
 from pramana.kernel.state import SqliteState
@@ -228,7 +228,9 @@ def checkout(cart: Sequence[CartLine], agent: Behaviour) -> dict[str, Any]:
     }
 
 
-router = APIRouter(prefix="/demo", tags=["simulated checkout"])
+router = APIRouter(
+    route_class=LimitedRoute, prefix="/demo", tags=["simulated checkout"]
+)
 
 
 @router.get("/shop", summary="The simulated shop's shelves and the signed cap")
@@ -261,6 +263,8 @@ def simulated_checkout(body: CheckoutRequest) -> dict[str, Any]:
 @router.post("/evaluate", summary="Playground for /v1/evaluate. Authorises nothing")
 def simulated_evaluate(body: EvaluateRequest, request: Request) -> Response:
     kernel = Kernel(builtin_policy(), ledger=EvidenceLedger(MemoryStore()))
-    response = evaluate_reported(kernel, body, request.headers.get(TRACEPARENT_HEADER))
+    response = evaluate_reported(
+        kernel, body, request.headers.get(TRACEPARENT_HEADER), SimulatedResponse
+    )
     response.headers["x-pramana-simulated"] = "true"
     return response

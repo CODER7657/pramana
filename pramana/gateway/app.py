@@ -92,7 +92,21 @@ class _RefusedError(Exception):
         self.detail = detail
 
 
-class _KeyedRoute(APIRoute):
+class LimitedRoute(APIRoute):
+    """A route that will not read an endless body."""
+
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:  # type: ignore[override]
+        handle = super().get_route_handler()
+
+        async def _limited(request: Request) -> Response:
+            await _read_limited(request)
+            response: Response = await handle(request)
+            return response
+
+        return _limited
+
+
+class _KeyedRoute(LimitedRoute):
     """A route that knows who is calling before it reads what they sent.
 
     A FastAPI dependency would run after the body was read and parsed, which lets a
@@ -113,7 +127,6 @@ class _KeyedRoute(APIRoute):
                     "A valid API key is required: Authorization: Bearer <key>.",
                 )
             request.state.client = client
-            await _read_limited(request)
             response: Response = await handle(request)
             logger.info(
                 "client=%s path=%s status=%s",
@@ -180,11 +193,14 @@ def _to_payment_request(
 
 
 def evaluate_reported(
-    kernel: Kernel, body: EvaluateRequest, traceparent: str | None
+    kernel: Kernel,
+    body: EvaluateRequest,
+    traceparent: str | None,
+    wire: type[EvaluateResponse] = EvaluateResponse,
 ) -> JSONResponse:
     """Apply the policy to results the caller reports."""
     result = kernel.evaluate(_to_payment_request(body, traceparent))
-    return _decided(result, EvaluateResponse.from_result(result))
+    return _decided(result, wire.from_result(result))
 
 
 def create_app(
@@ -443,7 +459,7 @@ def default_app() -> FastAPI:
     issuers_path = os.environ.get("PRAMANA_ISSUERS")
     ap2 = None
     if issuers_path:
-        state = SqliteState(os.environ.get("PRAMANA_STATE", "var/state.sqlite"))
+        state = SqliteState(os.environ.get("PRAMANA_STATE") or "var/state.sqlite")
         trust = TrustedIssuers.load(Path(issuers_path))
         ap2 = Ap2Gate(kernel, state=state, trust=trust)
     return create_app(kernel, clients=clients, ap2=ap2)

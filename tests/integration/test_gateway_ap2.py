@@ -227,6 +227,32 @@ class TestSignedPayments:
         assert response.status_code == 403
         assert "chain.verified" in blocking(response)
 
+    @pytest.mark.parametrize("field", ["observed", "expected"])
+    @pytest.mark.parametrize(
+        "raw",
+        ["1" + "0" * 30, "NaN", "Infinity", '"\\ud800"', '{"\\ud800": 1}',
+         "[" * 900 + "]" * 900, "[" * 17 + "]" * 17],
+        ids=["big", "nan", "inf", "surrogate", "key", "deep", "deeper"],
+    )
+    def test_a_value_that_cannot_be_recorded_does_not_spend_the_nonce(
+        self, site: Site, raw: str, field: str
+    ) -> None:
+        good = order(site.user.pay())
+        bad = json.loads(json.dumps(good))
+        bad["mandate_obligations"][0][field] = "HERE"
+        text = json.dumps(bad).replace('"HERE"', raw)
+        headers = site.headers["shop"] | {"content-type": "application/json"}
+        sent = site.http.post(DECIDE, content=text, headers=headers)
+        assert sent.status_code == 400
+        assert f"mandate_obligations.0.{field}" in sent.json()["detail"]
+        assert "decision" not in sent.json()
+        assert site.post(DECIDE, good).status_code == 200
+
+    def test_ordinary_nested_values_are_kept(self, site: Site) -> None:
+        body = order(site.user.pay())
+        body["mandate_obligations"][0]["observed"] = {"a": [1, 2.5, None, {"b": "é"}]}
+        assert site.post(DECIDE, body).status_code == 200
+
     def test_a_huge_request_is_dropped(self, site: Site) -> None:
         big = order(site.user.pay(), risk_context={"x": "y" * gateway.MAX_BODY_BYTES})
         response = site.post(DECIDE, big)
@@ -316,6 +342,9 @@ class TestStartUp:
         issuers = tmp_path / "issuers.json"
         issuers.write_text(json.dumps({"keys": [public]}), encoding="utf-8")
         monkeypatch.setenv("PRAMANA_ISSUERS", str(issuers))
+        # .env.example leaves it empty, which must mean the default place.
+        monkeypatch.setenv("PRAMANA_STATE", "")
+        monkeypatch.chdir(tmp_path)
         body = order(user.pay())
         codes = []
         for _ in range(2):

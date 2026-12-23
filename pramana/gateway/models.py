@@ -14,9 +14,11 @@ finding we reported, and a field called ``amount`` invites exactly that mistake.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
+import rfc8785
 from pydantic import (
+    AfterValidator,
     AwareDatetime,
     BaseModel,
     ConfigDict,
@@ -31,6 +33,38 @@ from pramana.kernel.verdict import Obligation, ObligationSource, ObligationStatu
 
 MAX_TOKEN_CHARS = 65_536
 """Far above a real AP2 chain, which is a few thousand characters."""
+
+MAX_DEPTH = 16
+
+
+def _recordable(value: Any) -> Any:
+    """Refuse a value the evidence record cannot hold, before anything is decided.
+
+    Found later, it is a 500, and the payment's nonce is already used.
+    """
+    level = [value]
+    for _ in range(MAX_DEPTH):
+        level = [
+            child
+            for item in level
+            if isinstance(item, dict | list)
+            for child in (item.values() if isinstance(item, dict) else item)
+        ]
+        if not level:
+            break
+    else:
+        raise ValueError(f"nested more than {MAX_DEPTH} deep")
+    try:
+        rfc8785.dumps(value)
+    except (rfc8785.CanonicalizationError, UnicodeError):
+        raise ValueError("not a value RFC 8785 can represent") from None
+    return value
+
+
+WireValue = Annotated[Any, AfterValidator(_recordable)]
+"""Free-form JSON from a caller."""
+
+WireObject = Annotated[dict[str, Any], AfterValidator(_recordable)]
 
 Sha256Hex = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
@@ -54,8 +88,8 @@ class ObligationIn(BaseModel):
     status: ObligationStatus
     source: ObligationSource
     detail: str = Field(min_length=1, max_length=1024)
-    observed: Any = None
-    expected: Any = None
+    observed: WireValue = None
+    expected: WireValue = None
 
     @field_validator("source")
     @classmethod
@@ -142,7 +176,7 @@ class EvaluateRequest(BaseModel):
     protocol_obligations: list[ObligationIn] = Field(default_factory=list)
     mandate_obligations: list[ObligationIn] = Field(default_factory=list)
     merchant_obligations: list[ObligationIn] = Field(default_factory=list)
-    risk_context: dict[str, Any] = Field(default_factory=dict)
+    risk_context: WireObject = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _no_duplicate_ids(self) -> EvaluateRequest:
@@ -204,7 +238,7 @@ class Ap2DecideRequest(BaseModel):
     merchant_obligations: list[ObligationIn] = Field(
         default_factory=list, max_length=64
     )
-    risk_context: dict[str, Any] = Field(default_factory=dict)
+    risk_context: WireObject = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _only_what_the_gate_cannot_see(self) -> Ap2DecideRequest:
@@ -269,7 +303,7 @@ class EvaluateResponse(BaseModel):
     elapsed_ms: float
 
     @classmethod
-    def from_result(cls, result: GateResult) -> EvaluateResponse:
+    def from_result(cls, result: GateResult) -> Self:
         verdict = result.verdict
         payload = verdict.to_dict()
         return cls(
@@ -289,6 +323,12 @@ class EvaluateResponse(BaseModel):
             record_hash=result.record.record_hash() if result.record else None,
             elapsed_ms=round(result.elapsed_ms, 3),
         )
+
+
+class SimulatedResponse(EvaluateResponse):
+    """The playground's answer. The body itself says it authorises nothing."""
+
+    simulated: Literal[True] = True
 
 
 class Ap2PaymentOut(BaseModel):

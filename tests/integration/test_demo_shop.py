@@ -144,6 +144,12 @@ class TestPlayground:
             response = client.post("/demo/evaluate", json=sent)
             assert response.status_code == code
             assert response.headers["x-pramana-simulated"] == "true"
+            assert response.json()["simulated"] is True
+
+    def test_a_huge_request_is_dropped(self) -> None:
+        with TestClient(index.app) as site:
+            for path in ("/demo/evaluate", "/demo/checkout"):
+                assert site.post(path, content=b"x" * 300_000).status_code == 413
 
     def test_leaves_nothing_in_the_real_ledger(self) -> None:
         with TestClient(index.app) as site:
