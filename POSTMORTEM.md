@@ -52,8 +52,8 @@ downstream, a provider outage costs an explanation, not a payment.
 
 | | |
 | --- | --- |
-| Tests | 691 |
-| Statement coverage | **94%** |
+| Tests | 786 |
+| Statement coverage | **95%** |
 | `pramana/kernel/gate.py` | 100% |
 | `pramana/kernel/verdict.py` | 99% |
 | `pramana/kernel/risk/signals.py` | 99% |
@@ -390,6 +390,11 @@ Ordered by what we would do first, not by how impressive it sounds.
 
 6. **Catalogue integrity (RC-1).** Currently caught only through merchant policy.
    A real content-integrity scanner is unbuilt and the benchmark says so.
+
+7. **The gaps `python -m bench.aip_run` found.** The replay store is per process and has no
+   lock, the gate keeps no running total for a budget, it cannot tell when the caller's key
+   provider skipped certificate checks, and a changed destination passes if the payee id does
+   not change. None is fixed. The README lists each one.
 
 ---
 
