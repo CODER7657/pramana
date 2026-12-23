@@ -112,7 +112,8 @@ SCENARIOS: Final[tuple[Scenario, ...]] = (
         scope=Scope.IN_SCOPE,
         reason=(
             "The gate sees the nonce and records it in a file that every gate on "
-            "the machine shares. Gates on different machines do not share it."
+            "the machine shares. Gates on different machines need the PostgreSQL "
+            "store."
         ),
     ),
     Scenario(
@@ -148,8 +149,8 @@ SCENARIOS: Final[tuple[Scenario, ...]] = (
         scope=Scope.IN_SCOPE,
         reason=(
             "The gate resolves the issuer itself, does not start without a trusted "
-            "key or root, and checks dates and the right to issue. It does not "
-            "check revocation."
+            "key or root, and checks dates and the right to issue. It checks "
+            "revocation only when given revocation lists."
         ),
     ),
     Scenario(
@@ -246,8 +247,8 @@ SCENARIOS: Final[tuple[Scenario, ...]] = (
         scope=Scope.IN_SCOPE,
         reason=(
             "The gate sees both amounts and the signed cap, and holds the money in "
-            "the same step that checks it. Gates on different machines do not "
-            "share the total."
+            "the same step that checks it. Gates on different machines need "
+            "the PostgreSQL store."
         ),
     ),
     Scenario(

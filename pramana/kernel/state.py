@@ -11,6 +11,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 from uuid import uuid4
 
 _MAX_UNITS = 2**53
@@ -25,6 +26,20 @@ class Hold:
     key: str
     amount: int
     cap: int
+
+
+class PaymentState(Protocol):
+    """What a gate needs to remember. Every method may raise StateUnavailableError."""
+
+    def claim_nonce(self, nonce: str) -> bool: ...
+
+    def fits(self, holds: Sequence[Hold]) -> bool: ...
+
+    def reserve(
+        self, holds: Sequence[Hold], *, reservation_id: str | None = None
+    ) -> str | None: ...
+
+    def release(self, reservation_id: str) -> bool: ...
 
 
 def _validate_text(value: object) -> None:
@@ -128,12 +143,16 @@ class SqliteState:
         with self._transaction(write=False) as db:
             return _fits(db, limits)
 
-    def reserve(self, holds: Sequence[Hold]) -> str | None:
+    def reserve(
+        self, holds: Sequence[Hold], *, reservation_id: str | None = None
+    ) -> str | None:
         rows, limits = _prepare(holds)
+        if reservation_id is None:
+            reservation_id = uuid4().hex
+        _validate_text(reservation_id)
         with self._transaction(write=True) as db:
             if not _fits(db, limits):
                 return None
-            reservation_id = uuid4().hex
             if (
                 db.execute(
                     "SELECT 1 FROM holds WHERE reservation_id = ?", (reservation_id,)

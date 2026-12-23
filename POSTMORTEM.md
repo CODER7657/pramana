@@ -52,7 +52,7 @@ downstream, a provider outage costs an explanation, not a payment.
 
 | | |
 | --- | --- |
-| Tests | 1007 |
+| Tests | 1067 |
 | Statement coverage | **95%** |
 | `pramana/kernel/gate.py` | 100% |
 | `pramana/kernel/verdict.py` | 99% |
@@ -395,9 +395,9 @@ Ordered by what we would do first, not by how impressive it sounds.
    through, and `Ap2Gate` now stops those. Writing it turned up two holes the scenarios had not
    covered: a later agent could replace a hidden cap with its own, and a signed limit the policy
    does not name could be hidden. An independent review then broke the new gate twice, on the
-   budget and on replay, after all its own tests had passed. Still open: gates on different machines do not
-   share state, certificates are not checked for revocation, and `POST /v1/evaluate` still
-   believes its caller. It had no login either until 2026-12-23. It now needs an API key.
+   budget and on replay, after all its own tests had passed. Closed later the same
+   day: a PostgreSQL store for gates on different machines, revocation lists, and an API key for
+   `POST /v1/evaluate`, which had no login. Still open: that route believes its caller.
 
 ---
 

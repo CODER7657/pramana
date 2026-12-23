@@ -66,6 +66,8 @@ WireValue = Annotated[Any, AfterValidator(_recordable)]
 
 WireObject = Annotated[dict[str, Any], AfterValidator(_recordable)]
 
+Reservation = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+
 Sha256Hex = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
@@ -233,6 +235,13 @@ class Ap2DecideRequest(BaseModel):
         max_length=256,
         description="The nonce your shop gave the agent for this payment",
     )
+    reservation: Reservation | None = Field(
+        default=None,
+        description=(
+            "Optional. 32 random hex digits, new for every request. If the answer "
+            "never arrives, cancel with it"
+        ),
+    )
     facts: Ap2FactsIn = Field(default_factory=Ap2FactsIn)
     mandate_obligations: list[ObligationIn] = Field(default_factory=list, max_length=64)
     merchant_obligations: list[ObligationIn] = Field(
@@ -262,7 +271,7 @@ class Ap2DecideRequest(BaseModel):
 class Ap2CancelRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    reservation: str = Field(pattern=r"^[0-9a-f]{32}$")
+    reservation: Reservation
 
 
 class Ap2CancelResponse(BaseModel):

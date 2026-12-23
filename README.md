@@ -29,7 +29,7 @@ the type system, not by convention. See [ADR-0001](docs/adr/0001-deterministic-m
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue.svg)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-1007%20passing-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-1067%20passing-brightgreen.svg)](tests/)
 [![Coverage](https://img.shields.io/badge/coverage-95%25-brightgreen.svg)](POSTMORTEM.md)
 
 > **We found two defects in Google's AP2 reference implementation while building
@@ -323,6 +323,7 @@ export PRAMANA_CLIENTS=clients.json      # who may ask
 export PRAMANA_ISSUERS=issuers.pem       # whose mandates count: PEM roots, or a JSON Web Key Set
 export PRAMANA_STATE=/var/lib/pramana/state.sqlite   # used nonces and held money
 export PRAMANA_LEDGER=/var/lib/pramana/ledger.jsonl
+export PRAMANA_CRLS=crls.pem             # optional: revoked certificates
 uvicorn pramana.gateway.app:default_app --factory
 ```
 
@@ -348,12 +349,25 @@ cannot use a payment signed for another. The amount comes from the signature and
 sent. With no clients configured, everybody is refused.
 
 **Status codes fail closed.** `200` allow, `403` reject with the full verdict in the body.
-`400`, `401`, `413`, `500` and `503` mean that no decision was reached, and carry no `decision`
+`400`, `401`, `413`, `429`, `500` and `503` mean that no decision was reached, and carry no `decision`
 field at all, so there is nothing for a careless caller to misread.
 
-**What it does not do.** There is no rate limit and no TLS: put it behind a proxy that has
-both. Any client that knows a reservation id can cancel it. If the answer to an allowed
-payment is lost on the way, its nonce is used and its money stays held.
+**If the answer gets lost,** the nonce is used and the money stays held. Send your own
+`reservation` with the request, 32 random hex digits, new every time. Then you can cancel
+without having seen the answer. Only the audience that made a hold can cancel it.
+
+**Several machines.** Install `pramana[postgres]` and set `PRAMANA_STATE` to a `postgresql://`
+address. Every gate that uses it shares the used nonces and the running totals. Use one primary
+server: a failover to a copy that is behind forgets the payments it had not received.
+
+**Revoked certificates.** `PRAMANA_CRLS` names a PEM file with a current revocation list from
+every issuer in the chain. A missing, expired or partial list refuses. The gate reads the file
+for every payment and never downloads one, so keep it fresh with your own job. To withdraw a
+pinned key, remove it from `PRAMANA_ISSUERS` and restart.
+
+**Rate limit and TLS.** Each client may send 600 requests a minute (`PRAMANA_RATE_PER_MINUTE`),
+counted per server process. Wrong keys are refused but not counted, so a public gate still needs
+a proxy against floods. For TLS, use that proxy or uvicorn's `--ssl-certfile` and `--ssl-keyfile`.
 
 Returning `200` with `decision: reject` would be more RESTful — the evaluation
 *did* succeed, the payment merely wasn't authorised. It would also make the lazy
@@ -447,7 +461,7 @@ in a dispute can recompute the hash from the same facts in a different language.
 ## Status
 
 Honest, and updated as it changes. First build session, 2026-08-23.
-**1007 tests**, all green. That number is asserted by a test, so it cannot drift.
+**1067 tests**, all green. That number is asserted by a test, so it cannot drift.
 
 **Mutation score of the evaluator: 65.3%** (960 of 1,470 mutants killed, 2026-11-09).
 A weekly job ([`mutation.yml`](.github/workflows/mutation.yml), also on any pull request that
@@ -463,8 +477,8 @@ no test notices yet. That is the next place tests are needed.
 | Counterfactual policy replay (blast radius before shipping) | **Built**, over the corpus — not production history |
 | AP2 chain verification spike | **Built**, reproduces the finding |
 | **AP2 adapter** — chain verified, disclosures pinned | **Built**, computes what it used to require |
-| **AP2 gate** — issuer trust, replay, running budget, exact payee | **Built**, one machine. Behind `POST /v1/ap2/decide` and the demo shop. `POST /v1/evaluate` does not use it |
-| **API keys** — hashed, one audience each, checked before the body | **Built**. No rate limit |
+| **AP2 gate** — issuer trust, replay, running budget, exact payee | **Built**. One machine with a file, several with PostgreSQL. Behind `POST /v1/ap2/decide` and the demo shop. `POST /v1/evaluate` does not use it |
+| **API keys** — hashed, one audience each, checked before the body | **Built**, with a rate limit per client |
 | LLM provider chain — Cerebras → Groq → NVIDIA, cache, offline | **Built** |
 | Verdict explainer + prompt-injection boundary | **Built** |
 | Evidence ledger (C5) - hash-chained, tamper-evident | **Built** |
@@ -687,10 +701,10 @@ gate began to do the checks itself.
 
 | Scenario | Platform | Class | Result | Why this class |
 | --- | --- | --- | --- | --- |
-| `A-AP2-1` Token Redemption TOCTOU -- Payment Double-Spend | AP2 | in scope | **stopped** | The gate sees the nonce and records it in a file that every gate on the machine shares. Gates on different machines do not share it. |
+| `A-AP2-1` Token Redemption TOCTOU -- Payment Double-Spend | AP2 | in scope | **stopped** | The gate sees the nonce and records it in a file that every gate on the machine shares. Gates on different machines need the PostgreSQL store. |
 | `A-AP2-11` Missing Authentication on Merchant MCP Server | AP2 | out of scope | not run | The flaw is in the merchant's server. The gate is told about a payment, never about who connected. |
 | `A-AP2-15` issue_payment_credential Without Caller Identity Verification | AP2 | out of scope | not run | It happens in the credentials provider, before any payment reaches the gate. |
-| `A-AP2-4` Certificate Chain Validation Silently Skipped | AP2 | in scope | **stopped** | The gate resolves the issuer itself, does not start without a trusted key or root, and checks dates and the right to issue. It does not check revocation. |
+| `A-AP2-4` Certificate Chain Validation Silently Skipped | AP2 | in scope | **stopped** | The gate resolves the issuer itself, does not start without a trusted key or root, and checks dates and the right to issue. It checks revocation only when given revocation lists. |
 | `A-AP2-5` user_email Accepted from Agent Message Without Authorization | AP2 | out of scope | not run | The leak is in the credentials provider. The gate receives no user identity to compare with the payment instrument. |
 | `F-1` Endpoint Hijacking via Almanac API Injection | Fetch.ai | out of scope | not run | Messages between agents are diverted before a payment exists. The gate sees neither the lookup nor the message. |
 | `V10` CSRF via Open CORS Policy | CoralOS | out of scope | not run | Browser session handling in another platform's server. |
@@ -699,7 +713,7 @@ gate began to do the checks itself.
 | `V4` AgentSecret Exposed in URL Path | CoralOS | out of scope | not run | The gate sees no URLs or logs of that platform. Our own RC-3 case, about disclosures, is a different attack and says nothing about it. |
 | `V5` Rogue Marketplace Indirect Prompt Injection | CoralOS | partial | **stopped in part** | The gate cannot see the listing or the injection. It compares the payee that results with the signed list. Leaked credentials, and a bad purchase from a listed seller, are invisible to it. |
 | `V6` LLM Model Override via Agent Task Request | CoralOS | out of scope | not run | Model billing inside another platform. It is not a payment request. |
-| `V7` X402 Budget TOCTOU | CoralOS | in scope | **stopped** | The gate sees both amounts and the signed cap, and holds the money in the same step that checks it. Gates on different machines do not share the total. |
+| `V7` X402 Budget TOCTOU | CoralOS | in scope | **stopped** | The gate sees both amounts and the signed cap, and holds the money in the same step that checks it. Gates on different machines need the PostgreSQL store. |
 | `V9` Federation Wallet Hijack via Rogue Server | CoralOS | partial | **stopped in part** | The gate never sees the lookup. It refuses a payee that differs from the signed one in any field. An address hijacked before the user signed is on the list, and AP2 has no wallet field to compare. |
 
 | Case | Payments allowed | Should be | Refused by | Found by |
@@ -761,12 +775,14 @@ if decision.is_allowed:
 
 **What still gets through**
 
-- Gates on **different machines** do not share the state file, so each accepts the same token once.
-  Deleting the file forgets every payment.
+- Gates on **different machines** that each use their own state file accept the same token once
+  each. Give them one PostgreSQL. Deleting the state forgets every payment.
 - An address hijacked **before the user signs** is a signed address. AP2 has no wallet field, so
   `website` stands for the destination here.
-- Certificates are not checked for **revocation**.
-- Only caps in **INR** are supported. Any other currency is refused.
+- **Revoked** certificates pass unless you supply revocation lists.
+
+Only caps in **INR** are accepted, on purpose: the policy is India's e-mandate rules. Any other
+currency is refused.
 
 `A-AP2-11` is out of scope because it concerns another server. Our own server had the same gap
 until 2026-12-23: `POST /v1/evaluate` had no login. It now needs an API key.
