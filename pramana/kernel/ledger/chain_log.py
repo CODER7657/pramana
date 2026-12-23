@@ -27,15 +27,41 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
+import sys
+import threading
+import time
 from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final, Protocol, runtime_checkable
+from typing import IO, Any, Final, Protocol, runtime_checkable
 
 import rfc8785
 
 from pramana.kernel.verdict import Verdict
+
+if sys.platform == "win32":
+    import msvcrt
+
+    def _try_lock(fh: IO[bytes]) -> None:
+        fh.seek(0)
+        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+
+    def _unlock(fh: IO[bytes]) -> None:
+        fh.seek(0)
+        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+
+else:
+    import fcntl
+
+    def _try_lock(fh: IO[bytes]) -> None:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def _unlock(fh: IO[bytes]) -> None:
+        fcntl.flock(fh, fcntl.LOCK_UN)
+
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +69,9 @@ GENESIS_HASH: Final = "0" * 64
 """``prev_hash`` of the first record. Not a real digest -- a chain terminator."""
 
 _HEX64 = 64
+_LOCK_TIMEOUT_S = 5.0
+_LOCK_RETRY_S = 0.002
+_TAIL_BLOCK = 8192
 
 
 class LedgerError(Exception):
@@ -152,18 +181,107 @@ class LedgerStore(Protocol):
 
 
 class JsonlStore:
-    """Append-only JSONL. One record per line, newest last."""
+    """Append-only JSONL. One record per line, newest last.
 
-    def __init__(self, path: Path | str) -> None:
+    Safe for several threads and several processes on one machine: each append
+    holds a lock on ``<ledger>.lock``. Not safe on a network filesystem that does
+    not honour file locks.
+    """
+
+    def __init__(
+        self, path: Path | str, *, lock_timeout_s: float = _LOCK_TIMEOUT_S
+    ) -> None:
         self.path = Path(path)
+        self._lock_timeout_s = lock_timeout_s
+
+    @contextmanager
+    def exclusive(self) -> Iterator[None]:
+        """Hold the ledger across read-last-then-append, and repair a torn tail.
+
+        Raises :class:`LedgerUnavailableError` rather than waiting for ever, so a
+        stuck writer becomes a rejection and not a hung checkout.
+        """
+        lock_path = self.path.with_name(self.path.name + ".lock")
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fh = lock_path.open("ab")
+        except OSError as exc:
+            raise LedgerUnavailableError(f"cannot lock {self.path}: {exc}") from exc
+        with fh:
+            deadline = time.monotonic() + self._lock_timeout_s
+            while True:
+                try:
+                    _try_lock(fh)
+                    break
+                except OSError as exc:
+                    if time.monotonic() >= deadline:
+                        raise LedgerUnavailableError(
+                            f"{self.path} stayed locked for {self._lock_timeout_s}s"
+                        ) from exc
+                    time.sleep(_LOCK_RETRY_S)
+            try:
+                self._repair_torn_tail()
+                yield
+            finally:
+                _unlock(fh)
+
+    def _repair_torn_tail(self) -> None:
+        """Deal with a last line that has no newline: a write that was cut short.
+
+        ``append`` returns only after the newline is on disk, so no caller was
+        ever given a decision for such a line. A complete record only needs its
+        newline. An incomplete one is moved to ``<ledger>.torn``, never dropped,
+        because it is still evidence that something was interrupted. A damaged
+        line that *does* end in a newline is not ours to explain and is left for
+        :meth:`EvidenceLedger.verify` to report.
+        """
+        try:
+            tail, start = self._last_line()
+            if not tail or tail.endswith(b"\n"):
+                return
+            if _parse(tail) is not None:
+                with self.path.open("ab") as fh:
+                    fh.write(b"\n")
+                    _sync(fh)
+                return
+            torn_path = self.path.with_name(self.path.name + ".torn")
+            with torn_path.open("ab") as fh:
+                fh.write(tail + b"\n")
+                _sync(fh)
+            with self.path.open("r+b") as fh:
+                fh.truncate(start)
+                _sync(fh)
+        except OSError as exc:
+            raise LedgerUnavailableError(
+                f"cannot repair {self.path}: {exc}"
+            ) from exc
+        logger.warning("interrupted ledger write moved to %s", torn_path)
+
+    def _last_line(self) -> tuple[bytes, int]:
+        """The last non-blank line and its offset, reading back from the end."""
+        if not self.path.is_file():
+            return b"", 0
+        with self.path.open("rb") as fh:
+            pos = fh.seek(0, os.SEEK_END)
+            tail = b""
+            while pos > 0:
+                step = min(_TAIL_BLOCK, pos)
+                pos -= step
+                fh.seek(pos)
+                tail = fh.read(step) + tail
+                body = tail.rstrip()
+                cut = body.rfind(b"\n")
+                if body and cut >= 0:
+                    return tail[cut + 1 :], pos + cut + 1
+            return (tail, 0) if tail.strip() else (b"", 0)
 
     def append(self, record: LedgerRecord) -> None:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             line = json.dumps(record.to_dict(), sort_keys=True, ensure_ascii=False)
-            with self.path.open("a", encoding="utf-8") as fh:
-                fh.write(line + "\n")
-                fh.flush()
+            with self.path.open("ab") as fh:
+                fh.write(line.encode("utf-8") + b"\n")
+                _sync(fh)
         except OSError as exc:
             raise LedgerUnavailableError(
                 f"cannot append to {self.path}: {exc}"
@@ -188,10 +306,22 @@ class JsonlStore:
             raise LedgerUnavailableError(f"cannot read {self.path}: {exc}") from exc
 
     def last(self) -> LedgerRecord | None:
-        record = None
-        for record in self.read_all():  # noqa: B007 -- we want the final value
-            pass
+        """The newest record, read from the end so the cost does not grow."""
+        try:
+            tail, _ = self._last_line()
+        except OSError as exc:
+            raise LedgerUnavailableError(f"cannot read {self.path}: {exc}") from exc
+        if not tail:
+            return None
+        record = _parse(tail)
+        if record is None:
+            raise LedgerIntegrityError(self.count_lines() - 1, "unparseable record")
         return record
+
+    def count_lines(self) -> int:
+        """Lines holding anything, parseable or not."""
+        with self.path.open("rb") as fh:
+            return sum(1 for line in fh if line.strip())
 
     def count(self) -> int:
         return sum(1 for _ in self.read_all())
@@ -227,9 +357,22 @@ class EvidenceLedger:
     ) -> None:
         self.store = store
         self._clock = clock or (lambda: datetime.now(UTC))
+        self._lock = threading.Lock()
 
     def append(self, verdict: Verdict) -> LedgerRecord:
-        """Append a verdict. Raises :class:`LedgerUnavailableError` on failure."""
+        """Append a verdict. Raises :class:`LedgerUnavailableError` on failure.
+
+        Reading the last record and writing the next one is a single step. Two
+        writers that both read record 7 would both write record 8, and the chain
+        would no longer verify. A store shared between processes takes part by
+        offering ``exclusive()``.
+        """
+        exclusive = getattr(self.store, "exclusive", None)
+        held: AbstractContextManager[None] = exclusive() if exclusive else nullcontext()
+        with self._lock, held:
+            return self._append(verdict)
+
+    def _append(self, verdict: Verdict) -> LedgerRecord:
         previous = self.store.last()
         record = LedgerRecord(
             sequence=0 if previous is None else previous.sequence + 1,
@@ -299,6 +442,20 @@ class EvidenceLedger:
 
     def __len__(self) -> int:
         return self.store.count()
+
+
+def _parse(line: bytes) -> LedgerRecord | None:
+    """The record on one line, or ``None`` if the line does not hold one."""
+    try:
+        return LedgerRecord.from_dict(json.loads(line))
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def _sync(fh: IO[bytes]) -> None:
+    """Put the bytes on disk, not only in the operating system's cache."""
+    fh.flush()
+    os.fsync(fh.fileno())
 
 
 def _verdict_hash_of(body: dict[str, Any]) -> str | None:

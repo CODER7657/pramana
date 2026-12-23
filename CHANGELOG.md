@@ -5,6 +5,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Evidence ledger: two writers could take the same sequence number and break the chain.
+  Appending is now one locked step, across threads and across processes on one machine.
+- Evidence ledger: a write cut short by a crash made every later payment reject. The
+  incomplete line is now moved to `<ledger>.torn` and the chain continues.
+
+### Changed
+- `JsonlStore` syncs each record to disk before a decision is returned, and reads only the
+  last record when appending, so the cost no longer grows with the ledger.
+
 ## [1.0.0] - 2026-11-09
 
 First tagged release: the deterministic verification gate for agent-initiated payments
