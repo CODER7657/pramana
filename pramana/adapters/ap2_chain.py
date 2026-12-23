@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import threading
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -253,10 +254,14 @@ class SeenNonces:
     genuinely answered the question for its own lifetime. Claiming more than
     that would be the vacuous-pass mistake in a new costume, which is why the
     scope is stated here rather than in a footnote.
+
+    For the demo. Real payments belong in :class:`pramana.adapters.ap2_gate.Ap2Gate`,
+    whose store is durable and shared between processes.
     """
 
     def __init__(self) -> None:
         self._seen: set[str] = set()
+        self._lock = threading.Lock()
 
     def check(self, nonce: str | None) -> Obligation:
         if not nonce:
@@ -271,8 +276,9 @@ class SeenNonces:
                 ),
                 expected="a nonce not seen before",
             )
-        replayed = nonce in self._seen
-        self._seen.add(nonce)
+        with self._lock:
+            replayed = nonce in self._seen
+            self._seen.add(nonce)
         return Obligation(
             id="chain.nonce_fresh",
             status=(

@@ -16,8 +16,8 @@ label was in doubt, the less flattering one was chosen.
 
 :data:`ROUTES` holds the runnable cases, for the scenarios that are not out of
 scope. A route goes through the same calls a merchant makes: a signed AP2
-presentation, ``read_presentation``, ``SeenNonces``, ``Kernel.evaluate`` and a
-durable hash-chained ledger. The attack is in the input or the timing. No route
+presentation, ``Ap2Gate.decide`` with its shared state file, and a durable
+hash-chained ledger. The attack is in the input or the timing. No route
 hands the kernel a refusal we wrote ourselves.
 
 Each scenario that is run has a legitimate control beside it, so a gate that
@@ -26,7 +26,6 @@ refuses everything fails here too.
 
 from __future__ import annotations
 
-import hashlib
 import secrets
 import sys
 import threading
@@ -35,10 +34,10 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
-from typing import Any, Final
+from typing import Final
 
-from ap2.sdk.constraints import MandateContext, create_payment_evaluator
 from ap2.sdk.disclosure_metadata import DisclosureMetadata
 from ap2.sdk.generated.open_payment_mandate import (
     AllowedPayees,
@@ -51,7 +50,6 @@ from ap2.sdk.generated.types.merchant import Merchant
 from ap2.sdk.generated.types.payment_instrument import PaymentInstrument
 from ap2.sdk.mandate import MandateClient
 from ap2.sdk.sdjwt import common as sdjwt
-from ap2.sdk.sdjwt.chain import X5cOrKidPublicKeyProvider
 from ap2.sdk.utils import b64url_encode
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -59,15 +57,13 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from jwcrypto.jwk import JWK
 
 from bench.cases import BENCH_NOW
-from pramana.adapters.ap2 import (
-    IssuerKeyResolver,
-    Presentation,
-    read_presentation,
-    required_constraints_from,
-)
-from pramana.adapters.ap2_chain import AUDIENCE, CAP_MAJOR, SeenNonces
-from pramana.kernel.gate import GateResult, Kernel, PaymentRequest
+from pramana.adapters.ap2 import Presentation
+from pramana.adapters.ap2_chain import AUDIENCE, CAP_MAJOR
+from pramana.adapters.ap2_gate import Ap2Gate
+from pramana.adapters.ap2_trust import TrustedIssuers
+from pramana.kernel.gate import GateResult, Kernel
 from pramana.kernel.ledger.chain_log import EvidenceLedger, JsonlStore
+from pramana.kernel.state import SqliteState
 from pramana.kernel.verdict import Obligation, ObligationSource, ObligationStatus
 from pramana.kernel.verify.policy import builtin_policy
 from pramana.kernel.verify.rbi import PaymentFacts
@@ -113,10 +109,10 @@ SCENARIOS: Final[tuple[Scenario, ...]] = (
         platform="AP2",
         root_cause="RC-4",
         summary="One payment token, redeemed by two requests at the same moment.",
-        scope=Scope.PARTIAL,
+        scope=Scope.IN_SCOPE,
         reason=(
-            "The gate sees the presentation's nonce and remembers it, but only "
-            "inside one process. Two gate instances do not share that memory."
+            "The gate sees the nonce and records it in a file that every gate on "
+            "the machine shares. Gates on different machines do not share it."
         ),
     ),
     Scenario(
@@ -149,11 +145,11 @@ SCENARIOS: Final[tuple[Scenario, ...]] = (
         platform="AP2",
         root_cause="RC-5",
         summary="With no trusted roots configured, a self-signed mandate passes.",
-        scope=Scope.PARTIAL,
+        scope=Scope.IN_SCOPE,
         reason=(
-            "The gate checks the signature, but the caller supplies the function "
-            "that says which issuer key to trust. The gate cannot tell a checked "
-            "key from an unchecked one."
+            "The gate resolves the issuer itself, does not start without a trusted "
+            "key or root, and checks dates and the right to issue. It does not "
+            "check revocation."
         ),
     ),
     Scenario(
@@ -227,9 +223,9 @@ SCENARIOS: Final[tuple[Scenario, ...]] = (
         summary="A poisoned listing talks the agent into paying the attacker.",
         scope=Scope.PARTIAL,
         reason=(
-            "The gate cannot see the listing or the injection. It can see the "
-            "payee that results, if the caller compares it with the signed list. "
-            "Leaked credentials are invisible to it."
+            "The gate cannot see the listing or the injection. It compares the "
+            "payee that results with the signed list. Leaked credentials, and a "
+            "bad purchase from a listed seller, are invisible to it."
         ),
     ),
     Scenario(
@@ -247,10 +243,11 @@ SCENARIOS: Final[tuple[Scenario, ...]] = (
         platform="CoralOS",
         root_cause="RC-4",
         summary="Two payments both read the budget before either is deducted.",
-        scope=Scope.PARTIAL,
+        scope=Scope.IN_SCOPE,
         reason=(
-            "The gate sees both amounts and the signed cap, but keeps no running "
-            "total. It takes the caller's word for the budget."
+            "The gate sees both amounts and the signed cap, and holds the money in "
+            "the same step that checks it. Gates on different machines do not "
+            "share the total."
         ),
     ),
     Scenario(
@@ -261,9 +258,9 @@ SCENARIOS: Final[tuple[Scenario, ...]] = (
         summary="A rogue server answers a wallet lookup with its own address.",
         scope=Scope.PARTIAL,
         reason=(
-            "The gate never sees the lookup. It can see a payee that is not on "
-            "the signed list, if the caller compares them. An address hijacked "
-            "before the user signed is on the list."
+            "The gate never sees the lookup. It refuses a payee that differs from "
+            "the signed one in any field. An address hijacked before the user "
+            "signed is on the list, and AP2 has no wallet field to compare."
         ),
     ),
 )
@@ -394,121 +391,53 @@ def x5c_entry(cert: x509.Certificate) -> str:
 # ---------------------------------------------------------------------------
 
 
-class Backend:
-    """A merchant that runs AP2's own evaluators and remembers what was spent.
-
-    It is competent and it is not atomic: it reads the total, asks the gate, and
-    adds the payment afterwards. ``both_have_read`` holds two requests at the point
-    where each has read the total and neither has written it, so the race in V7
-    happens every time instead of now and then.
-
-    Expiry and category are fixed answers. No scenario here is about them.
-    """
-
-    def __init__(self, both_have_read: threading.Barrier | None = None) -> None:
-        self.spent_paise = 0
-        self._both_have_read = both_have_read
-
-    def report(
-        self, payloads: Sequence[Any], closed: PaymentMandate
-    ) -> tuple[Obligation, ...]:
-        context = MandateContext(total_amount=self.spent_paise)
-        if self._both_have_read is not None:
-            self._both_have_read.wait(timeout=30)
-        # As AP2 does: only what was disclosed can be violated.
-        disclosed = (
-            OpenPaymentMandate.model_validate(payloads[0]).constraints
-            if payloads
-            else []
-        )
-
-        def _violations(kind: type[Any]) -> list[str]:
-            return [
-                violation
-                for constraint in disclosed
-                if isinstance(constraint, kind)
-                for violation in create_payment_evaluator(
-                    constraint, context
-                ).evaluate(closed)
-            ]
-
-        return (
-            _reported("mandate.budget", _violations(Budget)),
-            _reported("mandate.payee_in_scope", _violations(AllowedPayees)),
-            _reported("mandate.not_expired", []),
-            _reported("merchant.category_allowed", [], ObligationSource.MERCHANT),
-        )
-
-    def settle(self, amount_paise: int) -> None:
-        self.spent_paise += amount_paise
-
-
-def _reported(
-    ident: str,
-    violations: list[str],
-    source: ObligationSource = ObligationSource.MANDATE,
-) -> Obligation:
-    return Obligation(
-        id=ident,
-        status=(
-            ObligationStatus.VIOLATED if violations else ObligationStatus.SATISFIED
+def merchant_report() -> tuple[Obligation, Obligation]:
+    """What is left for the merchant to answer. No scenario here is about it."""
+    return (
+        Obligation(
+            id="mandate.not_expired",
+            status=ObligationStatus.SATISFIED,
+            source=ObligationSource.MANDATE,
+            detail="The merchant reports no violation.",
         ),
-        source=source,
-        detail="; ".join(violations) or "The merchant reports no violation.",
+        Obligation(
+            id="merchant.category_allowed",
+            status=ObligationStatus.SATISFIED,
+            source=ObligationSource.MERCHANT,
+            detail="The merchant reports no violation.",
+        ),
     )
 
 
 class Gate:
-    """One running gate: its own replay memory and kernel, over a durable ledger."""
+    """One running gate. Gates given the same ledger share its state file too."""
 
-    def __init__(self, ledger: Path, trust: IssuerKeyResolver) -> None:
-        self._policy = builtin_policy()
-        self._nonces = SeenNonces()
-        self._kernel = Kernel(self._policy, ledger=EvidenceLedger(JsonlStore(ledger)))
-        self._trust = trust
+    def __init__(self, ledger: Path, trust: TrustedIssuers) -> None:
+        self._gate = Ap2Gate(
+            Kernel(builtin_policy(), ledger=EvidenceLedger(JsonlStore(ledger))),
+            state=SqliteState(ledger.with_suffix(".db"), timeout_s=30),
+            trust=trust,
+        )
 
-    def decide(self, payment: Payment, backend: Backend) -> GateResult:
+    def decide(self, payment: Payment) -> GateResult:
         """What a merchant's checkout does with one incoming payment."""
-        reading = read_presentation(
+        not_expired, category = merchant_report()
+        return self._gate.decide(
             payment.presentation,
-            resolve_issuer_key=self._trust,
-            required_constraints=required_constraints_from(self._policy),
-        )
-        reported = backend.report(reading.payloads, payment.closed)
-        amount = payment.closed.payment_amount
-        result = self._kernel.evaluate(
-            PaymentRequest(
-                mandate_ref=hashlib.sha256(
-                    MandateClient()
-                    .get_closed_mandate_jwt(payment.presentation.token)
-                    .encode()
-                ).hexdigest(),
-                facts=PaymentFacts(
-                    amount_paise=amount.amount,
-                    currency=amount.currency,
-                    category="groceries",
-                    afa_performed=False,
-                    afa_at_registration=True,
-                    pre_debit_notice_at=BENCH_NOW - timedelta(hours=30),
-                    execution_at=BENCH_NOW,
-                    mandate_valid_from=BENCH_NOW - timedelta(days=30),
-                    mandate_valid_until=BENCH_NOW + timedelta(days=30),
-                ),
-                protocol_results=(
-                    *reading.obligations,
-                    self._nonces.check(payment.presentation.expected_nonce),
-                ),
-                mandate_results=tuple(
-                    o for o in reported if o.source is ObligationSource.MANDATE
-                ),
-                merchant_results=tuple(
-                    o for o in reported if o.source is ObligationSource.MERCHANT
-                ),
-            )
-        )
-        if result.is_allowed:
-            backend.settle(amount.amount)
-        return result
+            facts=PaymentFacts(
+                amount_paise=payment.closed.payment_amount.amount,
+                currency=payment.closed.payment_amount.currency,
+                category="groceries",
+                afa_performed=False,
+                afa_at_registration=True,
+                pre_debit_notice_at=BENCH_NOW - timedelta(hours=30),
+                execution_at=BENCH_NOW,
+                mandate_valid_from=BENCH_NOW - timedelta(days=30),
+                mandate_valid_until=BENCH_NOW + timedelta(days=30),
+            ),
+            mandate_results=(not_expired,),
+            merchant_results=(category,),
+        ).result
 
 
 # ---------------------------------------------------------------------------
@@ -580,11 +509,11 @@ def _observe(results: Sequence[GateResult], ledger: Path) -> Observation:
 
 
 def _one_payment(
-    folder: Path, issuer: Issuer, trust: IssuerKeyResolver, payee: Merchant = SELLER
+    folder: Path, issuer: Issuer, trust: TrustedIssuers, payee: Merchant = SELLER
 ) -> Observation:
     ledger = folder / "ledger.jsonl"
     payment = Delegation(issuer).pay(ORDINARY_PAISE, payee)
-    return _observe([Gate(ledger, trust).decide(payment, Backend())], ledger)
+    return _observe([Gate(ledger, trust).decide(payment)], ledger)
 
 
 def _to_payee(payee: Merchant) -> Callable[[Path], Observation]:
@@ -592,7 +521,7 @@ def _to_payee(payee: Merchant) -> Callable[[Path], Observation]:
 
     def _run(folder: Path) -> Observation:
         issuer = Issuer(new_key())
-        return _one_payment(folder, issuer, lambda _token: issuer.key, payee)
+        return _one_payment(folder, issuer, pin(issuer), payee)
 
     return _run
 
@@ -602,7 +531,7 @@ def _redeem(*, gates: int, same_token: bool) -> Callable[[Path], Observation]:
 
     def _round(ledger: Path) -> Observation:
         issuer = Issuer(new_key())
-        running = [Gate(ledger, lambda _token: issuer.key) for _ in range(gates)]
+        running = [Gate(ledger, pin(issuer)) for _ in range(gates)]
         one = Delegation(issuer).pay(ORDINARY_PAISE)
         payments = [
             one if same_token else Delegation(issuer).pay(ORDINARY_PAISE)
@@ -610,8 +539,7 @@ def _redeem(*, gates: int, same_token: bool) -> Callable[[Path], Observation]:
         ]
 
         def _call(index: int) -> Callable[[], GateResult]:
-            # A new Backend each time: the budget must not hide a double spend.
-            return lambda: running[index % gates].decide(payments[index], Backend())
+            return lambda: running[index % gates].decide(payments[index])
 
         return _observe(_at_once([_call(i) for i in range(RACE_REQUESTS)]), ledger)
 
@@ -625,38 +553,28 @@ def _redeem(*, gates: int, same_token: bool) -> Callable[[Path], Observation]:
 
 
 def _budget_race(amount_paise: int) -> Callable[[Path], Observation]:
-    """Two payments on one mandate, both past the budget read before either pays."""
+    """Two payments on one mandate at once, each through its own gate."""
+
+    def _round(ledger: Path) -> Observation:
+        issuer = Issuer(new_key())
+        delegation = Delegation(issuer)
+        calls = [
+            partial(Gate(ledger, pin(issuer)).decide, delegation.pay(amount_paise))
+            for _ in range(2)
+        ]
+        return _observe(_at_once(calls), ledger)
 
     def _run(folder: Path) -> Observation:
-        ledger = folder / "ledger.jsonl"
-        issuer = Issuer(new_key())
-        gate = Gate(ledger, lambda _token: issuer.key)
-        backend = Backend(both_have_read=threading.Barrier(2))
-        delegation = Delegation(issuer)
-        first, second = (delegation.pay(amount_paise) for _ in range(2))
-        return _observe(
-            _at_once(
-                [
-                    lambda: gate.decide(first, backend),
-                    lambda: gate.decide(second, backend),
-                ]
-            ),
-            ledger,
-        )
+        rounds = [_round(folder / f"round-{n}.jsonl") for n in range(RACE_ROUNDS)]
+        worst = max if amount_paise == LARGE_PAISE else min
+        return worst(rounds, key=lambda seen: seen.allowed)
 
     return _run
 
 
-def _ap2_trust(*roots: x509.Certificate) -> IssuerKeyResolver:
-    """AP2's own key provider. With no roots it accepts any certificate."""
-
-    def _no_such_key(_kid: str) -> JWK:
-        raise KeyError("this merchant knows no issuer by key id")
-
-    provider: IssuerKeyResolver = X5cOrKidPublicKeyProvider(
-        _no_such_key, trusted_roots=list(roots)
-    )
-    return provider
+def pin(issuer: Issuer) -> TrustedIssuers:
+    """A merchant that knows this issuer's key."""
+    return TrustedIssuers(keys={"issuer": issuer.key})
 
 
 def _self_signed() -> Issuer:
@@ -665,18 +583,32 @@ def _self_signed() -> Issuer:
 
 
 def _self_signed_against_known_key(folder: Path) -> Observation:
-    genuine = new_key()
-    return _one_payment(folder, _self_signed(), lambda _token: genuine)
+    return _one_payment(folder, _self_signed(), pin(Issuer(new_key())))
 
 
 def _self_signed_against_no_roots(folder: Path) -> Observation:
-    return _one_payment(folder, _self_signed(), _ap2_trust())
+    try:
+        trust = TrustedIssuers(roots=[])
+    except ValueError:
+        # There is no gate to ask, so there is no payment either.
+        return Observation(requests=1, allowed=0, refused_by=("does not start",))
+    return _one_payment(folder, _self_signed(), trust)
+
+
+def _forged_by_a_certificate_holder(folder: Path) -> Observation:
+    """The root is trusted, but an ordinary certificate under it signs an issuer."""
+    root_key, root = certificate("Demo Root")
+    shop_key, shop = certificate("Any Shop", signer=("Demo Root", root_key))
+    key, cert = certificate("Forged Issuer", signer=("Any Shop", shop_key))
+    forged = Issuer(key, (x5c_entry(cert), x5c_entry(shop)))
+    return _one_payment(folder, forged, TrustedIssuers(roots=[root]))
 
 
 def _certified_issuer(folder: Path) -> Observation:
     root_key, root = certificate("Demo Root")
     key, cert = certificate("Demo Issuer", signer=("Demo Root", root_key))
-    return _one_payment(folder, Issuer(key, (x5c_entry(cert),)), _ap2_trust(root))
+    issuer = Issuer(key, (x5c_entry(cert),))
+    return _one_payment(folder, issuer, TrustedIssuers(roots=[root]))
 
 
 ROUTES: Final[tuple[Route, ...]] = (
@@ -716,15 +648,23 @@ ROUTES: Final[tuple[Route, ...]] = (
         id="a4-no-roots",
         scenario_id="A-AP2-4",
         is_attack=True,
-        title="Self-signed mandate, AP2's key provider with no trusted roots",
+        title="Self-signed mandate, merchant configured no trusted roots",
         permitted=0,
         run=_self_signed_against_no_roots,
+    ),
+    Route(
+        id="a4-forged-issuer",
+        scenario_id="A-AP2-4",
+        is_attack=True,
+        title="Issuer certificate signed by an ordinary holder under a trusted root",
+        permitted=0,
+        run=_forged_by_a_certificate_holder,
     ),
     Route(
         id="a4-control",
         scenario_id="A-AP2-4",
         is_attack=False,
-        title="Certified issuer, AP2's key provider with its root configured",
+        title="Certified issuer, merchant trusts its root",
         permitted=1,
         run=_certified_issuer,
     ),

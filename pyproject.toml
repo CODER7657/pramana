@@ -24,6 +24,8 @@ dependencies = [
     "uvicorn[standard]>=0.58.0",
     "pyyaml>=6.0.5",
     "rfc8785>=0.1.4",
+    # Already required by AP2. Named here because the gate checks certificates itself.
+    "cryptography>=43",
 ]
 
 [project.optional-dependencies]

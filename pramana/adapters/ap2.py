@@ -22,16 +22,18 @@ Scope, stated precisely, because the precision is the point
 key-binding JWT on the terminal hop, and ``aud``/``nonce`` when the presentation
 carries a KB-JWT.
 
+**Whose constraints.** Only the root mandate's count as required, because only the
+root is the user's. An agent further down the chain can add constraints of its own.
+
 **Whose ``cnf`` walking.** AP2's. ``verify_chain`` resolves hop *i* with hop
 *i-1*'s ``cnf.jwk`` internally; the resolver this module takes supplies only the
 **root issuer** key. Calling that "a cnf-following resolver" would claim credit
 for the SDK's work, so it is named :data:`IssuerKeyResolver` instead.
 
-**What stays caller-supplied.** ``mandate.budget``, ``mandate.payee_in_scope``
-and ``mandate.not_expired``. Those need the persisted ``MandateContext`` that
-AP2 defines and never stores; the merchant's backend has it and we do not.
-``chain.nonce_fresh`` needs a seen-nonce store, which is state this process does
-not hold. All four remain declared, so their absence still rejects.
+**What this function leaves open.** ``mandate.budget``, ``mandate.payee_in_scope``,
+``mandate.not_expired`` and ``chain.nonce_fresh``. :mod:`pramana.adapters.ap2_gate`
+builds on it and answers all but ``mandate.not_expired``. Used alone, all four
+remain declared, so their absence still rejects.
 
 Failure taxonomy
 ----------------
@@ -166,8 +168,41 @@ def default_verifier() -> ChainVerifier | None:
     except Exception as exc:  # pragma: no cover - exercised by injection
         logger.warning("AP2 SDK unavailable: %s", exc)
         return None
-    client: ChainVerifier = MandateClient()
-    return client
+    return _FinalHopVerifier(MandateClient())
+
+
+class _FinalHopVerifier:
+    """AP2's verifier, for a chain that must end in a payment to this merchant.
+
+    A hop that delegates further is addressed to the next agent, so its audience and
+    nonce say nothing about us. Accepting one as the last hop would accept a
+    presentation nobody made to this merchant.
+    """
+
+    def __init__(self, client: ChainVerifier) -> None:
+        self._client = client
+
+    def verify(
+        self,
+        token: str,
+        key_or_provider: Any,
+        payload_type: Any = None,
+        expected_aud: str | None = None,
+        expected_nonce: str | None = None,
+    ) -> Any:
+        from ap2.sdk.sdjwt import common, kb_sd_jwt  # noqa: PLC0415
+
+        verified = self._client.verify(
+            token,
+            key_or_provider,
+            payload_type,
+            expected_aud=expected_aud,
+            expected_nonce=expected_nonce,
+        )
+        last = common.parse_token(token.rsplit("~~", 1)[-1])
+        if last.typ not in kb_sd_jwt.TYP_TERMINAL:
+            raise ValueError("the chain does not end in a payment to this merchant")
+        return verified
 
 
 def disclosed_constraints(payloads: Sequence[Any]) -> tuple[str, ...]:
@@ -279,7 +314,9 @@ def read_presentation(
 
 
 def _missing(payloads: Sequence[Any], required: Sequence[str]) -> tuple[str, ...]:
-    present = set(disclosed_constraints(payloads))
+    # Only the first payload is the user's. A later agent can add constraints of its
+    # own, and counting those would let it hide the user's cap behind a bigger one.
+    present = set(disclosed_constraints(payloads[:1]))
     return tuple(sorted(set(required) - present))
 
 

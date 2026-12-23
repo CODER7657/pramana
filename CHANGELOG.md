@@ -9,9 +9,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Simulated checkout on the demo site: one agent request, decided by AP2's checks alone and by
   PRAMANA, side by side. It is not part of the installed gate.
 - `python -m bench.aip_run`: our recreations of the 14 attack scenarios AIP-Bench describes in
-  public. Nine are outside what the gate can see, four are stopped in part, one is not stopped.
+  public. Nine are outside what the gate can see.
+- `Ap2Gate`: decides an AP2 payment from what was signed. It keeps the replay record and the
+  running total itself, in a file that several processes on one machine can share, and compares
+  every field of the payee. It refuses a mandate with any signed limit left out.
+- `TrustedIssuers`: pinned issuer keys or trusted roots. It does not start without one, and it
+  checks certificate dates and the right to issue.
 
 ### Fixed
+- A later agent in a delegation chain could hide the user's spending cap and add a larger one of
+  its own, and `chain.disclosures_pinned` was satisfied. Only the user's mandate counts now.
+- `read_presentation` accepted a chain whose last hop delegates further, which is not addressed to
+  this merchant. It now fails `chain.verified`.
 - Evidence ledger: two writers could take the same sequence number and break the chain.
   Appending is now one locked step, across threads and across processes on one machine.
 - Evidence ledger: a write cut short by a crash made every later payment reject. The
