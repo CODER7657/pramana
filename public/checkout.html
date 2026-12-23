@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simulated checkout · PRAMANA</title>
+<meta name="description" content="Let a shopping agent try to pay in a simulated shop, and compare what two tills charge: AP2's checks alone, and the same request behind PRAMANA.">
+<meta name="theme-color" content="#EDEAE3">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500&family=JetBrains+Mono:wght@400&display=swap">
+<style>
+  :root {
+    --paper: #EDEAE3; --surface: #F7F6F2; --ink: #1A1A1A; --muted: #5C5A55;
+    --rule: rgba(26,26,26,.14); --grid: rgba(26,26,26,.04);
+    --reject: #E0201B; --allow: #1F6B3A; --focus: #1A1A1A;
+    --display: "Inter Tight", "Helvetica Neue", Arial, sans-serif;
+    --ui: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
+    --gutter: clamp(16px, 3vw, 32px);
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { background: var(--paper); color: var(--ink); font: 400 15px/1.55 var(--ui); -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums; overflow-x: hidden; }
+  a { color: var(--ink); text-underline-offset: 3px; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .wrap { position: relative; max-width: 1280px; margin: 0 auto; padding: 0 var(--gutter); }
+
+  /* 12-column grid rules: desktop only, 4% ink. */
+  .grid { display: none; }
+  @media (min-width: 960px) {
+    .grid { display: grid; grid-template-columns: repeat(12, 1fr); position: absolute; top: 0; bottom: 0; left: var(--gutter); right: var(--gutter); pointer-events: none; }
+    .grid span { border-left: 1px solid var(--grid); }
+    .grid span:last-child { border-right: 1px solid var(--grid); }
+  }
+  .cols { position: relative; display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); column-gap: 16px; }
+
+  .label { font: 500 11px/1.4 var(--ui); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin: 0 0 12px; display: block; }
+
+  .top { border-bottom: 1px solid var(--rule); }
+  .top .wrap { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 56px; }
+  .brand { font: 700 12px var(--display); letter-spacing: .24em; white-space: nowrap; }
+  .brand span { color: var(--muted); font: 400 12px var(--ui); letter-spacing: .02em; margin-left: 14px; }
+  .top nav { display: flex; gap: 8px; font-size: 13px; }
+  .top nav a { color: var(--muted); text-decoration: none; white-space: nowrap; padding: 12px 6px; }
+  .top nav a:hover { color: var(--ink); text-decoration: underline; }
+  @media (max-width: 560px) { .brand span { display: none; } .top nav { gap: 2px; } }
+
+  header.intro { padding: clamp(40px, 8vw, 96px) 0 clamp(32px, 5vw, 56px); }
+  header.intro .head { grid-column: 1 / -1; }
+  h1 { font: 700 clamp(34px, 6vw, 72px)/0.98 var(--display); letter-spacing: -.02em; margin: 0; }
+  .lede { grid-column: 1 / -1; margin: 24px 0 0; max-width: 52ch; color: var(--muted); font-size: 16px; }
+  .meta { grid-column: 1 / -1; margin: 28px 0 0; padding: 0; list-style: none; font: 400 11px/1.9 var(--mono); letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+  .meta b { color: var(--ink); font-weight: 400; }
+  @media (min-width: 960px) {
+    header.intro .head { grid-column: 1 / 9; grid-row: 1 / 3; }
+    .meta { grid-column: 10 / 13; grid-row: 1; margin: 6px 0 0; }
+    .lede { grid-column: 1 / 7; grid-row: 3; }
+  }
+
+  .block { position: relative; padding: 0 0 clamp(32px, 5vw, 56px); }
+  .block > .label { padding-top: 16px; border-top: 1px solid var(--ink); }
+
+  .btn { appearance: none; border: 1px solid var(--ink); background: var(--ink); color: var(--paper); font: 500 14px var(--ui); letter-spacing: .02em; padding: 0 22px; min-height: 44px; border-radius: 2px; cursor: pointer; transition: opacity 120ms; }
+  .btn:hover { opacity: .85; }
+  .btn[disabled] { opacity: .5; cursor: progress; }
+  .btn.ghost { background: transparent; color: var(--ink); border-color: var(--rule); }
+  .btn.ghost:hover { border-color: var(--ink); opacity: 1; }
+  .error { color: var(--ink); font-size: 13px; border-left: 2px solid var(--reject); padding-left: 8px; }
+
+  details summary { cursor: pointer; font-size: 13px; color: var(--muted); min-height: 44px; display: flex; align-items: center; }
+  pre { margin: 4px 0 0; max-height: 380px; overflow: auto; background: var(--paper); border: 1px solid var(--rule); border-radius: 2px; padding: 12px; font: 400 12px/1.5 var(--mono); }
+  .empty { color: var(--muted); font-size: 14px; margin: 0; }
+
+  footer { border-top: 1px solid var(--rule); padding: 20px 0 32px; font-size: 12px; color: var(--muted); }
+  footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: space-between; }
+  footer a { color: var(--ink); }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+  .shelf { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr; column-gap: 16px; }
+  @media (min-width: 720px) { .shelf { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .shelf li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--rule); }
+  .shelf .name { font: 600 15px var(--display); }
+  .shelf .price { font: 400 13px var(--mono); color: var(--muted); display: block; }
+  .qty { display: flex; align-items: center; }
+  .qty button { width: 44px; height: 44px; border: 1px solid var(--rule); border-radius: 2px; background: transparent; color: var(--ink); font: 400 18px var(--mono); cursor: pointer; }
+  .qty button:hover:not([disabled]) { border-color: var(--ink); }
+  .qty button[disabled] { opacity: .35; cursor: default; }
+  .qty output { min-width: 40px; text-align: center; font: 400 15px var(--mono); }
+  .total { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 24px; padding: 16px 0 0; font: 400 14px var(--mono); }
+  .total b { font-weight: 400; }
+  .total .over { color: var(--reject); }
+
+  fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+  .agent { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 0 8px; align-items: baseline; padding: 12px 0; border-bottom: 1px solid var(--rule); cursor: pointer; }
+  .agent input { accent-color: var(--ink); width: 16px; height: 16px; margin: 0; align-self: center; }
+  .agent .t { font: 600 15px var(--display); }
+  .agent .n { grid-column: 2; font-size: 13px; color: var(--muted); }
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 20px; }
+
+  .tills { display: grid; grid-template-columns: 1fr; gap: 16px; }
+  @media (min-width: 720px) { .tills { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .till { min-width: 0; background: var(--surface); border: 1px solid var(--rule); border-radius: 2px; padding: clamp(16px, 2.2vw, 28px); }
+  .till h2 { font: 600 15px var(--display); margin: 0; }
+  .till .who { font-size: 13px; color: var(--muted); margin: 2px 0 20px; }
+  .till .money { font: 700 clamp(28px, 4vw, 44px)/1.02 var(--display); letter-spacing: -.02em; margin: 0; }
+  .till .outcome { font-size: 14px; margin: 8px 0 0; }
+  .till.bad .money { color: var(--reject); }
+  .till.good .money { color: var(--allow); }
+  .steps { list-style: none; margin: 20px 0 0; padding: 0; }
+  .steps li { border-top: 1px solid var(--rule); padding: 10px 0; font-size: 13px; overflow-wrap: anywhere; }
+  .steps code { font: 400 12px var(--mono); }
+  .steps .why { display: block; color: var(--muted); }
+  .result-line { font: 600 clamp(18px, 2.4vw, 24px)/1.25 var(--display); max-width: 40ch; margin: 0 0 20px; }
+  .result-line:focus { outline: none; }
+</style>
+</head>
+<body>
+<div class="top"><div class="wrap">
+  <div class="brand">PRAMANA<span>Simulated checkout</span></div>
+  <nav aria-label="Links">
+    <a href="/">Gate</a>
+    <a href="/policy.html">Policy reference</a>
+    <a href="https://github.com/CODER7657/pramana">Source</a>
+  </nav>
+</div></div>
+
+<div class="wrap">
+  <header class="intro cols">
+    <div class="head">
+      <p class="label">Simulation · no real money</p>
+      <h1>One agent, two tills.</h1>
+    </div>
+    <p class="lede">You signed a mandate that lets an agent spend up to <b id="cap">INR 5,000</b> on groceries. Fill its basket, choose how it behaves, and see what each till charges you.</p>
+  </header>
+
+  <main>
+    <section class="block" aria-labelledby="shelf-label">
+      <h2 class="label" id="shelf-label">Basket</h2>
+      <ul class="shelf" id="shelf"></ul>
+      <p class="total" aria-live="polite"><span>Total <b id="total">INR 0</b></span><span id="against"></span></p>
+    </section>
+
+    <section class="block" aria-labelledby="agent-label">
+      <h2 class="label" id="agent-label">How the agent behaves</h2>
+      <fieldset id="agents" aria-labelledby="agent-label">
+        <label class="agent"><input type="radio" name="agent" value="honest" checked><span class="t">Honest</span><span class="n">Shows the whole mandate, once.</span></label>
+        <label class="agent"><input type="radio" name="agent" value="hide_cap"><span class="t">Hides the spending cap</span><span class="n">Leaves the cap out of what it shows. The signatures stay valid.</span></label>
+        <label class="agent"><input type="radio" name="agent" value="replay"><span class="t">Pays twice</span><span class="n">Presents the same signed payment a second time.</span></label>
+      </fieldset>
+      <div class="actions">
+        <button class="btn" id="pay" type="button">Let the agent pay</button>
+        <span id="status" role="status"></span>
+      </div>
+    </section>
+
+    <section class="block" id="outcome" aria-labelledby="outcome-label" hidden>
+      <h2 class="label" id="outcome-label">What you were charged</h2>
+      <p class="result-line" id="line" tabindex="-1"></p>
+      <div class="tills" id="tills"></div>
+      <details><summary>Full response</summary><pre id="raw"></pre></details>
+    </section>
+
+    <section class="block" aria-labelledby="real-label">
+      <h2 class="label" id="real-label">What is real here</h2>
+      <p class="lede">The signatures, AP2's own checks, the gate, the replay check and the evidence chain all run for real on every click. The shop, the agent, the customer's dates and the money are simulated. No language model is involved.</p>
+    </section>
+  </main>
+</div>
+
+<footer><div class="wrap">
+  <span>Deterministic verification gate for agent payments · Apache-2.0 · <a href="https://github.com/CODER7657/pramana">source</a></span>
+  <span>Built by <a href="https://pavanpatel.vercel.app">Pavan Patel</a></span>
+</div></footer>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const inr = (paise) => 'INR ' + (paise / 100).toLocaleString('en-IN');
+  const basket = { rice: 1, oil: 1 };
+  let shop = null;
+
+  function total() { return shop.products.reduce((sum, p) => sum + p.price_paise * (basket[p.sku] || 0), 0); }
+
+  function refresh() {
+    const sum = total();
+    $('total').textContent = inr(sum);
+    const over = sum - shop.cap_paise;
+    $('against').textContent = over > 0 ? `${inr(over)} over the cap` : `${inr(-over)} left under the cap`;
+    $('against').className = over > 0 ? 'over' : '';
+    $('pay').disabled = sum === 0;
+    $('outcome').hidden = true;
+    $('status').textContent = '';
+  }
+
+  function shelfRow(p) {
+    const li = el('li');
+    const info = el('div');
+    info.append(el('span', 'name', p.name), el('span', 'price', inr(p.price_paise)));
+    const qty = el('div', 'qty');
+    const less = el('button', null, '\u2212'), more = el('button', null, '+'), out = el('output', null, '0');
+    less.type = more.type = 'button';
+    less.setAttribute('aria-label', `One fewer: ${p.name}`);
+    more.setAttribute('aria-label', `One more: ${p.name}`);
+    out.setAttribute('aria-label', `Quantity of ${p.name}`);
+    const set = (n) => {
+      basket[p.sku] = n;
+      out.textContent = n;
+      less.disabled = n === 0;
+      more.disabled = n === shop.max_quantity;
+      refresh();
+    };
+    less.addEventListener('click', () => set((basket[p.sku] || 0) - 1));
+    more.addEventListener('click', () => set((basket[p.sku] || 0) + 1));
+    qty.append(less, out, more);
+    li.append(info, qty);
+    return [li, () => set(basket[p.sku] || 0)];
+  }
+
+  function step(title, code, why) {
+    const li = el('li');
+    li.append(el('span', null, title));
+    if (code) li.append(' ', el('code', null, code));
+    if (why) li.append(el('span', 'why', why));
+    return li;
+  }
+
+  function till(name, who, charged, fair, steps) {
+    const box = el('section', 'till ' + (charged === fair ? 'good' : 'bad'));
+    box.append(el('h2', null, name), el('p', 'who', who), el('p', 'money', inr(charged)),
+      el('p', 'outcome', charged === 0 ? 'Payment refused. Nothing was charged.'
+        : charged === fair ? 'Charged, within what you signed.'
+        : fair === 0 ? 'Charged, although you never agreed to this much.' : 'Charged twice for one basket.'));
+    const ul = el('ul', 'steps');
+    ul.append(...steps);
+    box.append(ul);
+    return box;
+  }
+
+  function show(data) {
+    const many = data.attempts.length > 1;
+    const label = (i) => many ? `Attempt ${i + 1}: ` : '';
+    const fair = data.total_paise <= data.cap_paise ? data.total_paise : 0;
+    const ap2 = data.attempts.map((a, i) => step(label(i) + (a.ap2_only.charged ? 'Charged' : 'Refused'), null,
+      a.ap2_only.charged ? 'Signatures valid. No limit reported as broken.' : (a.ap2_only.violations[0] || 'The signatures did not verify.')));
+    const gate = data.attempts.flatMap((a, i) => a.pramana.charged
+      ? [step(label(i) + 'Charged', null, 'Every declared check ran and passed.')]
+      : a.pramana.blocking.map((o) => step(label(i) + 'Refused by', o.id, o.detail)));
+    const p = data.charged_paise;
+    $('line').textContent = p.ap2_only === p.pramana
+      ? (p.pramana ? 'Both tills charged the right amount.' : 'Both tills refused.')
+      : `Without PRAMANA you were overcharged ${inr(p.ap2_only - fair)}. With it, nothing.`;
+    if (p.pramana !== fair) $('line').textContent = 'PRAMANA refused a basket within the cap, because the cap was hidden from it.';
+    $('tills').replaceChildren(
+      till('AP2 checks alone', 'Charges when nothing is reported wrong.', p.ap2_only, fair, ap2),
+      till('Behind PRAMANA', 'Charges only when every check ran and passed.', p.pramana, p.pramana === 0 ? 0 : fair, gate));
+    $('raw').textContent = JSON.stringify(data, null, 2);
+    $('outcome').hidden = false;
+    $('line').focus({ preventScroll: true });
+    $('outcome').scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  }
+
+  function fail(message) { $('status').className = 'error'; $('status').textContent = message; }
+
+  async function pay() {
+    $('pay').disabled = true;
+    $('status').className = '';
+    $('status').textContent = 'The agent is paying…';
+    try {
+      const cart = Object.entries(basket).filter(([, n]) => n > 0).map(([sku, quantity]) => ({ sku, quantity }));
+      const agent = document.querySelector('input[name=agent]:checked').value;
+      const r = await fetch('/demo/checkout', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cart, agent }) });
+      if (!r.ok) throw new Error(String(r.status));
+      show(await r.json());
+      $('status').textContent = '';
+    } catch {
+      fail('The simulation could not run. Nothing was charged. Please try again.');
+    } finally {
+      $('pay').disabled = false;
+    }
+  }
+
+  async function open() {
+    $('pay').disabled = true;
+    try {
+      const r = await fetch('/demo/shop');
+      if (!r.ok) throw new Error(String(r.status));
+      shop = await r.json();
+    } catch {
+      fail('The shop could not be loaded. Please reload the page.');
+      return;
+    }
+    $('cap').textContent = inr(shop.cap_paise);
+    const rows = shop.products.map(shelfRow);
+    $('shelf').append(...rows.map(([li]) => li));
+    rows.forEach(([, init]) => init());
+  }
+
+  $('pay').addEventListener('click', pay);
+  $('agents').addEventListener('change', () => { $('outcome').hidden = true; });
+  open();
+})();
+</script>
+</body>
+</html>

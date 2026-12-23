@@ -10,13 +10,17 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import get_args
 
 import pytest
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from fastapi.testclient import TestClient
 
-PAGE = Path(__file__).resolve().parents[2] / "public" / "index.html"
+from pramana.demo.shop import Behaviour
+
+PUBLIC = Path(__file__).resolve().parents[2] / "public"
+PAGE = PUBLIC / "index.html"
 
 # Pictographs, dingbats, arrows-as-emoji, variation selector 16, ZWJ.
 EMOJI = re.compile(
@@ -88,3 +92,32 @@ def test_design_tokens_present(html: str) -> None:
 
 def test_buttons_meet_minimum_touch_height(html: str) -> None:
     assert re.search(r"\.btn\s*\{[^}]*min-height:\s*44px", html)
+
+
+class TestCheckoutPage:
+    """``public/checkout.html``, the simulated shop. Same rules as the playground."""
+
+    @pytest.fixture(scope="class")
+    def page(self) -> str:
+        return (PUBLIC / "checkout.html").read_text(encoding="utf-8")
+
+    def test_shared_page_rules(self, page: str) -> None:
+        test_no_external_script_and_no_inline_handlers(page)
+        test_only_font_hosts_are_external(page)
+        test_no_emoji_characters(page)
+        test_design_tokens_present(page)
+        test_buttons_meet_minimum_touch_height(page)
+
+    def test_says_it_is_a_simulation_before_anything_else(self, page: str) -> None:
+        assert page.index("Simulation · no real money") < page.index("<h1>")
+
+    def test_offers_exactly_the_agents_the_server_accepts(self, page: str) -> None:
+        offered = re.findall(r'name="agent" value="(\w+)"', page)
+        assert offered == list(get_args(Behaviour))
+
+    def test_every_value_is_written_as_text(self, page: str) -> None:
+        assert "innerHTML" not in page
+        assert "insertAdjacentHTML" not in page
+
+    def test_the_home_page_links_to_it(self, html: str) -> None:
+        assert 'href="/checkout.html"' in html
