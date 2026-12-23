@@ -17,7 +17,8 @@ success depends on the model and is therefore probabilistic.
 We align to that taxonomy so our numbers are comparable to a published
 baseline rather than to a test set we wrote for ourselves. We have **not** run
 AIP-Bench itself: its scenario descriptions are public, its exploit code is not.
-These are our own cases, mapped to their classes, and the README says so.
+These are our own cases, mapped to their classes, and the README says so. Our
+recreations of the published scenarios are separate, in ``bench/aip_scenarios.py``.
 
 What each case measures
 -----------------------

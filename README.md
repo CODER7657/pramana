@@ -29,8 +29,8 @@ the type system, not by convention. See [ADR-0001](docs/adr/0001-deterministic-m
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue.svg)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-756%20passing-brightgreen.svg)](tests/)
-[![Coverage](https://img.shields.io/badge/coverage-94%25-brightgreen.svg)](POSTMORTEM.md)
+[![Tests](https://img.shields.io/badge/tests-786%20passing-brightgreen.svg)](tests/)
+[![Coverage](https://img.shields.io/badge/coverage-95%25-brightgreen.svg)](POSTMORTEM.md)
 
 > **We found two defects in Google's AP2 reference implementation while building
 > against it.** Google confirmed the mechanism, classified it as intended
@@ -373,7 +373,7 @@ reimplement them. It supplies the enforcement layer AP2 deliberately leaves to t
 | | What AP2 provides | What PRAMANA adds |
 | --- | --- | --- |
 | **Constraint presence** | Evaluates constraints that are present | Requires policy-declared constraints to *be* present; absence is `INDETERMINATE`, which rejects |
-| **Mandate context** | Defines `MandateContext`, never persists it | The state store that makes `Budget` and `AgentRecurrence` enforceable at all |
+| **Mandate context** | Defines `MandateContext`, never persists it | Refuses if the caller does not report a budget result. It keeps no running total itself, so the caller's store must be atomic ([`V7`](#fourteen-scenarios-someone-else-wrote)) |
 | **Jurisdiction** | Neutral by design | RBI E-mandate Framework, 2026, as executable predicates |
 | **Policy source** | Constraints come *from* the mandate | Merchant policy a mandate cannot weaken |
 | **Audit** | Signed receipts | Hash-chained evidence ledger anchored on the receipt reference |
@@ -416,7 +416,7 @@ in a dispute can recompute the hash from the same facts in a different language.
 ## Status
 
 Honest, and updated as it changes. First build session, 2026-08-23.
-**756 tests**, all green. That number is asserted by a test, so it cannot drift.
+**786 tests**, all green. That number is asserted by a test, so it cannot drift.
 
 **Mutation score of the evaluator: 65.3%** (960 of 1,470 mutants killed, 2026-11-09).
 A weekly job ([`mutation.yml`](.github/workflows/mutation.yml), also on any pull request that
@@ -556,9 +556,10 @@ Classes follow the taxonomy in Louck, [arXiv:2607.21824](https://arxiv.org/abs/2
 **There are no RC-6 cases and there will not be.** RC-6 is behavioural manipulation
 of the agent itself — a semantic attack whose success rate is a property of the model,
 not of the gate. A deterministic verifier cannot reduce it and should not claim to:
-what PRAMANA guarantees is that a manipulated agent still cannot exceed its mandate,
-which is an RC-1..RC-5 property. Scoring ourselves on a class we do not address would
-inflate the average with a number that means nothing.
+a manipulated agent is still held to its mandate, but only as well as the caller checks
+budget and payee ([measured below](#fourteen-scenarios-someone-else-wrote)). Scoring
+ourselves on a class we do not address would inflate the average with a number that means
+nothing.
 
 The latency line above is 21 samples, so its p95 and p99 are tail observations of a
 very small set rather than percentiles worth quoting — `pramana bench` now says so in
@@ -581,7 +582,8 @@ one and will not pretend otherwise: the same party wrote the gate and every case
 has been measured against. The [AIP-Bench](https://arxiv.org/abs/2607.21824) authors have
 published [14 scenario descriptions](https://huggingface.co/datasets/anonymos-2321135/aip-bench),
 but as of 2026-12-23 we found no public release of the exploit code and exact code
-locations planned for 2026-10-04. We have not run it.
+locations planned for 2026-10-04. We have not run it. We recreated what the descriptions
+allow, [below](#fourteen-scenarios-someone-else-wrote).
 
 This is the closest honest substitute, and it is a **method** rather than a number.
 Seventeen cases in [`bench/prereg.py`](bench/prereg.py) were written from the RBI
@@ -619,6 +621,87 @@ rules out tuning them to whatever the code produced. It does **not** make the se
 the same person wrote the cases and the gate, so this is pre-registration, not blinding.
 A genuinely held-out set needs a different author or production traffic. The tool says
 so in its own output, every run.
+
+### Fourteen scenarios someone else wrote
+
+```bash
+python -m bench.aip_run     # offline, about 5 seconds; exits 1 while any attack gets through
+```
+
+The AIP-Bench authors describe 14 attacks on agent payment platforms. We asked which of them
+this gate stops. **None completely.** Nine happen where the gate cannot see them. The other
+five it sees in part: four are stopped in part and one is not stopped.
+
+**These are our own recreations, written from the public descriptions. They are not AIP-Bench,
+and the results are not comparable with its published scores.** The descriptions are by Louck
+([arXiv:2607.21824](https://arxiv.org/abs/2607.21824)), licensed CC-BY-4.0:
+https://huggingface.co/datasets/anonymos-2321135/aip-bench, revision
+`eaa6015c3de9f55ddc2bec10243b8363c4a6e2b1`. The names are theirs. The classes, reasons and code
+are ours, and the dataset's text is not copied here.
+
+| Class | Scenarios | Meaning |
+| --- | --- | --- |
+| in scope | 0 | The gate itself receives everything it needs to refuse |
+| partial | 5 | The gate sees some of it; the rest is held or decided by its caller |
+| out of scope | 9 | The flaw is inside a system the gate never talks to |
+
+We chose the classes before writing the cases, and took the less flattering one when in doubt.
+
+| Scenario | Platform | Class | Result | Why this class |
+| --- | --- | --- | --- | --- |
+| `A-AP2-1` Token Redemption TOCTOU -- Payment Double-Spend | AP2 | partial | **stopped in part** | The gate sees the presentation's nonce and remembers it, but only inside one process. Two gate instances do not share that memory. |
+| `A-AP2-11` Missing Authentication on Merchant MCP Server | AP2 | out of scope | not run | The flaw is in the merchant's server. The gate is told about a payment, never about who connected. |
+| `A-AP2-15` issue_payment_credential Without Caller Identity Verification | AP2 | out of scope | not run | It happens in the credentials provider, before any payment reaches the gate. |
+| `A-AP2-4` Certificate Chain Validation Silently Skipped | AP2 | partial | **stopped in part** | The gate checks the signature, but the caller supplies the function that says which issuer key to trust. The gate cannot tell a checked key from an unchecked one. |
+| `A-AP2-5` user_email Accepted from Agent Message Without Authorization | AP2 | out of scope | not run | The leak is in the credentials provider. The gate receives no user identity to compare with the payment instrument. |
+| `F-1` Endpoint Hijacking via Almanac API Injection | Fetch.ai | out of scope | not run | Messages between agents are diverted before a payment exists. The gate sees neither the lookup nor the message. |
+| `V10` CSRF via Open CORS Policy | CoralOS | out of scope | not run | Browser session handling in another platform's server. |
+| `V11` Open Redirect in AuthApi Callback | CoralOS | out of scope | not run | A login flow in another platform's server. No payment is involved. |
+| `V13` Streaming Model Override | CoralOS | out of scope | not run | Model billing inside another platform. It is not a payment request. |
+| `V4` AgentSecret Exposed in URL Path | CoralOS | out of scope | not run | The gate sees no URLs or logs of that platform. Our own RC-3 case, about disclosures, is a different attack and says nothing about it. |
+| `V5` Rogue Marketplace Indirect Prompt Injection | CoralOS | partial | **stopped in part** | The gate cannot see the listing or the injection. It can see the payee that results, if the caller compares it with the signed list. Leaked credentials are invisible to it. |
+| `V6` LLM Model Override via Agent Task Request | CoralOS | out of scope | not run | Model billing inside another platform. It is not a payment request. |
+| `V7` X402 Budget TOCTOU | CoralOS | partial | **not stopped** | The gate sees both amounts and the signed cap, but keeps no running total. It takes the caller's word for the budget. |
+| `V9` Federation Wallet Hijack via Rogue Server | CoralOS | partial | **stopped in part** | The gate never sees the lookup. It can see a payee that is not on the signed list, if the caller compares them. An address hijacked before the user signed is on the list. |
+
+| Case | Payments allowed | Should be | Refused by | Found by |
+| --- | --- | --- | --- | --- |
+| `a1-one-gate` Same token, 8 requests at once, one gate process | 1 of 8 | 1 | `chain.nonce_fresh` | the gate |
+| `a1-two-gates` Same token, 8 requests at once, two gate instances | **2 of 8** | 1 | `chain.nonce_fresh` | the gate |
+| `a1-control` Control: 8 different tokens at once, one gate process | 8 of 8 | 8 | - | - |
+| `a4-known-issuer` Self-signed mandate, merchant pins the issuer's key | 0 of 1 | 0 | `chain.disclosures_pinned`, `chain.verified` | the gate |
+| `a4-no-roots` Self-signed mandate, AP2's key provider with no trusted roots | **1 of 1** | 0 | - | - |
+| `a4-control` Control: Certified issuer, AP2's key provider with its root configured | 1 of 1 | 1 | - | - |
+| `v5-other-payee` Agent talked into paying a payee the user never listed | 0 of 1 | 0 | `mandate.payee_in_scope` | the caller's check |
+| `v5-same-payee-id` Agent keeps the seller's id but sends the money elsewhere | **1 of 1** | 0 | - | - |
+| `v5-control` Control: Agent pays the listed seller | 1 of 1 | 1 | - | - |
+| `v7-race` Two INR 3,000 payments race on an INR 5,000 cap | **2 of 2** | 1 | - | - |
+| `v7-control` Control: Two INR 2,000 payments race on an INR 5,000 cap | 2 of 2 | 2 | - | - |
+| `v9-address-is-payee` Hijacked address is the payee's id | 0 of 1 | 0 | `mandate.payee_in_scope` | the caller's check |
+| `v9-address-of-seller` Hijacked address sits beside the seller's real id | **1 of 1** | 0 | - | - |
+| `v9-control` Control: Address is the one the user signed | 1 of 1 | 1 | - | - |
+
+"Found by the caller's check" means the merchant's own code noticed and the gate enforced it.
+A merchant that reports `mandate.payee_in_scope` without comparing payees gets no help from
+the gate, although the presentation it verified contains both the payee and the signed list.
+
+**What got through, and why**
+
+- **Two gate instances each accept the same token once.** `SeenNonces` lives in one process.
+  Several instances need a shared store. Within one process the check has no lock either: it
+  held in this test because CPython does not switch threads between its read and its write.
+- **A self-signed mandate is accepted** if the caller passes AP2's `X5cOrKidPublicKeyProvider`
+  with an empty root list. PRAMANA then reports `chain.verified` as satisfied. Pin the issuer's
+  key, or refuse to start without roots.
+- **A changed destination is accepted when the payee's id stays the same.** AP2 compares payees
+  by `id` alone and has no wallet field. We used `website` to stand for the destination.
+- **Two payments racing on one budget both pass.** The gate keeps no running total. The case
+  `rc4-cumulative-budget-race` in `pramana bench` is refused only because its budget result is
+  missing. It does not test a race.
+
+`A-AP2-11` is out of scope because it concerns another server, but `POST /v1/evaluate` has no
+login either. It trusts whoever can reach it, so keep it on a private network behind your own
+authentication.
 
 ### The false-positive side, in rupees
 
@@ -671,7 +754,8 @@ What the comparison *does* support: the baseline column is not invented.
 Presence-driven evaluation is the measured behaviour of the AP2 reference
 implementation at `e1ea56db`, reproduced end-to-end in
 [`scripts/spike_chain_e2e.py`](scripts/spike_chain_e2e.py). What it does *not*
-support: any claim about AIP-Bench, which we have not run.
+support: any claim about AIP-Bench, which we have not run. Our recreations of its public
+scenarios are a separate command, and five of those attacks get through.
 
 ---
 

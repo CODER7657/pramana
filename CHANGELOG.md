@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - Simulated checkout on the demo site: one agent request, decided by AP2's checks alone and by
   PRAMANA, side by side. It is not part of the installed gate.
+- `python -m bench.aip_run`: our recreations of the 14 attack scenarios AIP-Bench describes in
+  public. Nine are outside what the gate can see, four are stopped in part, one is not stopped.
 
 ### Fixed
 - Evidence ledger: two writers could take the same sequence number and break the chain.
