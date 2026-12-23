@@ -20,6 +20,12 @@ from pramana.ai.explainer import VerdictExplainer
 from pramana.ai.provider import Mode, build_chain
 from pramana.config import load_dotenv, provider_status
 from pramana.console import configure_stdout, console_safe
+from pramana.gateway.clients import (
+    ClientConfigError,
+    key_digest,
+    new_key,
+    validate_client,
+)
 from pramana.kernel.ledger.chain_log import (
     EvidenceLedger,
     JsonlStore,
@@ -813,6 +819,25 @@ def cmd_verify(args: argparse.Namespace) -> int:
     return 0 if verdict.is_allowed else 1
 
 
+def cmd_keygen(args: argparse.Namespace) -> int:
+    try:
+        client = validate_client(args.name, args.audience)
+    except ClientConfigError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+
+    key = new_key()
+    print(key)
+    print("Save this key now. It cannot be shown again.")
+    print("Add this entry to the clients file:")
+    print(json.dumps({
+        "name": client.name,
+        "audience": client.audience,
+        "key_sha256": [key_digest(key)],
+    }, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pramana",
@@ -820,6 +845,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"pramana {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    keygen = sub.add_parser("keygen", help="generate a client API key")
+    keygen.add_argument("--name", required=True)
+    keygen.add_argument("--audience", required=True, metavar="URL")
+    keygen.set_defaults(func=cmd_keygen)
 
     demo = sub.add_parser("demo", help="show a legitimate and a withheld-cap verdict")
     demo.set_defaults(func=cmd_demo)

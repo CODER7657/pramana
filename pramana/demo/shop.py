@@ -7,44 +7,52 @@ tills decide on the *same* presentation:
 * **AP2 only** charges when the chain verifies and AP2's own evaluators report
   no violation. The evaluators run live, with no spend or nonce history: AP2
   leaves that state to the shop.
-* **PRAMANA** charges only when :class:`~pramana.kernel.gate.Kernel` allows it,
-  under the shipped policy.
+* **PRAMANA** charges only when :class:`~pramana.adapters.ap2_gate.Ap2Gate` allows
+  it, under the shipped policy. This is the gate a shop would install.
 
 What is simulated: the shop, the agent (its behaviour is chosen by the visitor,
 no language model is involved), the customer's dated facts (notice sent, mandate
-validity), the money, and the backend's payee, expiry and category answers, which
+validity), the money, and the backend's expiry and category answers, which
 :func:`~pramana.adapters.ap2_chain.backend_obligations` fixes. What is
-real: the signatures, AP2's evaluators, the kernel, the replay check and the evidence
-chain.
+real: the signatures, AP2's evaluators, the gate's issuer, replay, budget, payee and
+hidden-limit checks, and the evidence chain.
 
 Prices come from this module and never from the request, so the amount the gate
-judges is the amount the shop would charge. Every request gets its own replay
-store and ledger: visitors cannot affect one another, or the gate's own ledger.
+judges is the amount the shop would charge. Every request gets its own payment state
+and ledger: visitors cannot affect one another, or the gate's own ledger.
+
+``/demo/evaluate`` is the playground on the home page: ``/v1/evaluate`` without a key
+and without a lasting record. It authorises nothing.
 """
 
 from __future__ import annotations
 
-import hashlib
 import logging
+import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Annotated, Any, Final, Literal
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from pramana.adapters.ap2 import read_presentation, required_constraints_from
 from pramana.adapters.ap2_chain import (
     CAP_PAISE,
     MintedChain,
-    SeenNonces,
     ap2_violations,
     backend_obligations,
     mint,
 )
-from pramana.kernel.gate import GateResult, Kernel, PaymentRequest
+from pramana.adapters.ap2_gate import COMPUTED, Ap2Gate
+from pramana.adapters.ap2_trust import TrustedIssuers
+from pramana.gateway.app import TRACEPARENT_HEADER, LimitedRoute, evaluate_reported
+from pramana.gateway.models import EvaluateRequest, SimulatedResponse
+from pramana.kernel.gate import GateResult, Kernel
 from pramana.kernel.ledger.chain_log import EvidenceLedger, MemoryStore
+from pramana.kernel.state import SqliteState
 from pramana.kernel.verdict import ObligationSource
 from pramana.kernel.verify.policy import Policy, builtin_policy
 from pramana.kernel.verify.rbi import PaymentFacts
@@ -136,7 +144,7 @@ def _facts(amount_paise: int, now: datetime) -> PaymentFacts:
 
 
 def _attempt(
-    chain: MintedChain, kernel: Kernel, nonces: SeenNonces, till: Till, policy: Policy
+    chain: MintedChain, gate: Ap2Gate, till: Till, policy: Policy
 ) -> dict[str, Any]:
     """Put one presentation in front of both tills."""
     reading = read_presentation(
@@ -147,22 +155,13 @@ def _attempt(
     violations = ap2_violations(reading.payloads, chain.closed_mandate)
     backend = backend_obligations(reading.payloads, chain.closed_mandate)
     facts = _facts(chain.amount_paise, datetime.now(UTC))
-    result = kernel.evaluate(
-        PaymentRequest(
-            mandate_ref=hashlib.sha256(chain.presentation.token.encode()).hexdigest(),
-            facts=facts,
-            protocol_results=(
-                *reading.obligations,
-                nonces.check(chain.presentation.expected_nonce),
-            ),
-            mandate_results=tuple(
-                o for o in backend if o.source is ObligationSource.MANDATE
-            ),
-            merchant_results=tuple(
-                o for o in backend if o.source is ObligationSource.MERCHANT
-            ),
-        )
-    )
+    reported = [o for o in backend if o.id not in COMPUTED]
+    result = gate.decide(
+        chain.presentation,
+        facts=facts,
+        mandate_results=[o for o in reported if o.source is ObligationSource.MANDATE],
+        merchant_results=[o for o in reported if o.source is ObligationSource.MERCHANT],
+    ).result
     if result.is_allowed:
         till.charge(result, facts)
     return {
@@ -193,13 +192,19 @@ def checkout(cart: Sequence[CartLine], agent: Behaviour) -> dict[str, Any]:
     total = sum(product.price_paise * quantity for product, quantity in lines)
     policy = builtin_policy()
     ledger = EvidenceLedger(MemoryStore())
-    kernel, nonces, till = Kernel(policy, ledger=ledger), SeenNonces(), Till()
+    till = Till()
 
     chain = mint(withhold_budget=agent == "hide_cap", amount_paise=total)
-    attempts = [
-        _attempt(chain, kernel, nonces, till, policy)
-        for _ in range(2 if agent == "replay" else 1)
-    ]
+    with tempfile.TemporaryDirectory(prefix="pramana-demo-") as folder:
+        gate = Ap2Gate(
+            Kernel(policy, ledger=ledger),
+            state=SqliteState(Path(folder) / "state.sqlite"),
+            trust=TrustedIssuers(keys={"demo": chain.resolve_issuer_key(None)}),
+        )
+        attempts = [
+            _attempt(chain, gate, till, policy)
+            for _ in range(2 if agent == "replay" else 1)
+        ]
     return {
         "simulated": True,
         "agent": agent,
@@ -223,7 +228,9 @@ def checkout(cart: Sequence[CartLine], agent: Behaviour) -> dict[str, Any]:
     }
 
 
-router = APIRouter(prefix="/demo", tags=["simulated checkout"])
+router = APIRouter(
+    route_class=LimitedRoute, prefix="/demo", tags=["simulated checkout"]
+)
 
 
 @router.get("/shop", summary="The simulated shop's shelves and the signed cap")
@@ -251,3 +258,13 @@ def simulated_checkout(body: CheckoutRequest) -> dict[str, Any]:
             status.HTTP_503_SERVICE_UNAVAILABLE,
             "The simulation could not run. Nothing was charged.",
         ) from exc
+
+
+@router.post("/evaluate", summary="Playground for /v1/evaluate. Authorises nothing")
+def simulated_evaluate(body: EvaluateRequest, request: Request) -> Response:
+    kernel = Kernel(builtin_policy(), ledger=EvidenceLedger(MemoryStore()))
+    response = evaluate_reported(
+        kernel, body, request.headers.get(TRACEPARENT_HEADER), SimulatedResponse
+    )
+    response.headers["x-pramana-simulated"] = "true"
+    return response

@@ -206,7 +206,11 @@ class Ap2Gate:
         """
         if decision.reservation is None:
             return False
-        return self._state.release(decision.reservation)
+        return self.release(decision.reservation)
+
+    def release(self, reservation: str) -> bool:
+        """:meth:`cancel` for a caller that kept only the reservation id."""
+        return self._state.release(reservation)
 
     # -- the checks --------------------------------------------------------
 

@@ -16,6 +16,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `TrustedIssuers`: pinned issuer keys or trusted roots. It does not start without one, and it
   checks certificate dates and the right to issue.
 
+- `POST /v1/ap2/decide` and `POST /v1/ap2/cancel`: `Ap2Gate` over HTTP.
+- API keys (`pramana keygen`, `PRAMANA_CLIENTS`). Only hashes are stored, and each key belongs to
+  one audience.
+
+### Security
+- **Breaking:** `POST /v1/evaluate` needs an API key. It used to answer anyone who could reach it.
+  `create_app` now requires `clients`. With no clients configured, everybody is refused.
+- Requests over 256 KiB are dropped.
+
 ### Fixed
 - A later agent in a delegation chain could hide the user's spending cap and add a larger one of
   its own, and `chain.disclosures_pinned` was satisfied. Only the user's mandate counts now.
@@ -27,6 +36,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   incomplete line is now moved to `<ledger>.torn` and the chain continues.
 
 ### Changed
+- The demo shop decides with `Ap2Gate`, and the home page's playground uses `/demo/evaluate`, which
+  authorises nothing.
 - `JsonlStore` syncs each record to disk before a decision is returned, and reads only the
   last record when appending, so the cost no longer grows with the ledger.
 

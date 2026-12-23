@@ -147,7 +147,8 @@
 
     <div class="panes block">
       <section class="pane" aria-labelledby="request-label">
-        <div class="hd"><span class="label" id="request-label">Request</span><span class="endpoint"><b>POST</b> /v1/evaluate</span></div>
+        <div class="hd"><span class="label" id="request-label">Request</span><span class="endpoint"><b>POST</b> /demo/evaluate</span></div>
+        <p class="hint">A simulation of /v1/evaluate, which needs an API key. Nothing here authorises a payment.</p>
         <label for="body" class="label">JSON body (editable)</label>
         <textarea id="body" spellcheck="false" aria-describedby="status"></textarea>
         <div class="actions">
@@ -243,7 +244,7 @@
     $('status').textContent = 'Evaluating…';
     $('send').disabled = true;
     try {
-      const r = await fetch('/v1/evaluate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+      const r = await fetch('/demo/evaluate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
       const data = await r.json().catch(() => ({}));
       const allowed = r.status === 200;
       const box = el('div', 'verdict ' + (allowed ? 'allow' : 'reject'));

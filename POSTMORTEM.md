@@ -52,7 +52,7 @@ downstream, a provider outage costs an explanation, not a payment.
 
 | | |
 | --- | --- |
-| Tests | 908 |
+| Tests | 1007 |
 | Statement coverage | **95%** |
 | `pramana/kernel/gate.py` | 100% |
 | `pramana/kernel/verdict.py` | 99% |
@@ -397,7 +397,7 @@ Ordered by what we would do first, not by how impressive it sounds.
    does not name could be hidden. An independent review then broke the new gate twice, on the
    budget and on replay, after all its own tests had passed. Still open: gates on different machines do not
    share state, certificates are not checked for revocation, and `POST /v1/evaluate` still
-   believes its caller and has no login.
+   believes its caller. It had no login either until 2026-12-23. It now needs an API key.
 
 ---
 
