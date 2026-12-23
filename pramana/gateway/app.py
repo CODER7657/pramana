@@ -499,6 +499,13 @@ def default_app() -> FastAPI:
             from pramana.kernel.state_postgres import PostgresState  # noqa: PLC0415
 
             state = PostgresState(where)
+        elif "://" in where or "=" in where:
+            # SQLite would make a file of that name, and nothing would be shared.
+            # Not echoed: it may hold a password.
+            raise ValueError(
+                "PRAMANA_STATE must be a file path without '=' or an address that "
+                "starts with postgresql://"
+            )
         else:
             state = SqliteState(where)
         ap2 = Ap2Gate(kernel, state=state, trust=trust)

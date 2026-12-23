@@ -430,6 +430,31 @@ class TestStartUp:
         with pytest.raises(ValueError, match="revocation lists"):
             gateway.default_app()
 
+    @pytest.mark.parametrize(
+        "address",
+        [
+            "host=db.internal dbname=pramana password=hidden",
+            "PostgreSQL://gate:hidden@db.internal/pramana",
+            "postgresql+psycopg://gate:hidden@db.internal/pramana",
+            " postgresql://gate:hidden@db.internal/pramana",
+            "mysql://gate:hidden@db.internal/pramana",
+        ],
+        ids=["keywords", "capitals", "driver", "space", "other"],
+    )
+    def test_an_address_never_becomes_a_local_file(
+        self, address: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        roots, empty = tmp_path / "roots.pem", tmp_path / "empty"
+        roots.write_bytes(Party("Root", ca=True).cert.public_bytes(Encoding.PEM))
+        empty.mkdir()
+        monkeypatch.chdir(empty)
+        monkeypatch.setenv("PRAMANA_ISSUERS", str(roots))
+        monkeypatch.setenv("PRAMANA_STATE", address)
+        with pytest.raises(ValueError, match="PRAMANA_STATE") as caught:
+            gateway.default_app()
+        assert "hidden" not in str(caught.value)
+        assert not list(empty.iterdir())
+
     def test_an_unreachable_shared_store_stops_the_start(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -174,7 +174,8 @@ class TrustedIssuers:
             if crl.get_revoked_certificate_by_serial_number(cert.serial_number):
                 raise UntrustedIssuerError("a certificate has been revoked")
             ends = crl.next_update_utc
-            current |= ends is not None and crl.last_update_utc <= now <= ends
+            in_date = ends is not None and crl.last_update_utc <= now <= ends
+            current |= in_date and _covers_everything(crl)
         if not current:
             raise UntrustedIssuerError("no current revocation list from an issuer")
 
@@ -200,15 +201,11 @@ def _issued_by(cert: x509.Certificate, issuer: x509.Certificate) -> bool:
 
 
 def _list_from(crl: x509.CertificateRevocationList, issuer: x509.Certificate) -> bool:
-    """Whether this issuer signed the list, for everything it issues."""
+    """Whether this issuer signed the list, and may."""
     try:
         if crl.issuer != issuer.subject or not crl.is_signature_valid(
             issuer.public_key()  # type: ignore[arg-type]
         ):
-            return False
-        # Critical means the list covers only part of what the issuer signed, or
-        # only what changed. Either would make a missing entry look like an answer.
-        if any(extension.critical for extension in crl.extensions):
             return False
         usage = issuer.extensions.get_extension_for_class(x509.KeyUsage).value
     except x509.ExtensionNotFound:
@@ -216,6 +213,18 @@ def _list_from(crl: x509.CertificateRevocationList, issuer: x509.Certificate) ->
     except Exception:
         return False
     return usage.crl_sign
+
+
+def _covers_everything(crl: x509.CertificateRevocationList) -> bool:
+    """Whether a certificate missing from this list is known to be good.
+
+    A critical extension means it covers only part of what the issuer signed, or only
+    what changed. Such a list can still revoke, but it clears nobody.
+    """
+    try:
+        return not any(extension.critical for extension in crl.extensions)
+    except Exception:
+        return False
 
 
 def _require_may_issue(cert: x509.Certificate, below: int) -> None:

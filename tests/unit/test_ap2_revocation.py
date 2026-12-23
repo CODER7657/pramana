@@ -127,6 +127,18 @@ def test_an_expired_list_still_revokes(chain: Chain) -> None:
         chain.ask()
 
 
+def test_a_delta_or_partial_list_still_revokes(chain: Chain) -> None:
+    partial = x509.IssuingDistributionPoint(
+        None, None, True, False, None, False, False
+    )
+    for extension in (x509.DeltaCRLIndicator(1), partial):
+        extra = crl(chain.middle, chain.bank, extension=extension)
+        for lists in ([crl(chain.middle), extra], [extra, crl(chain.middle)]):
+            chain.save(crl(chain.root), *lists)
+            with pytest.raises(UntrustedIssuerError, match="revoked"):
+                chain.ask()
+
+
 def test_somebody_elses_list_under_the_same_name_does_not_count(chain: Chain) -> None:
     impostor = Party("Middle", ca=True)
     chain.save(crl(chain.root), crl(impostor))

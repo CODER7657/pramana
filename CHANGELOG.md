@@ -18,7 +18,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `POST /v1/ap2/decide` and `POST /v1/ap2/cancel`: `Ap2Gate` over HTTP.
 - `PostgresState` (`pramana[postgres]`): gates on several machines share nonces and running totals.
-- Certificate revocation lists for `TrustedIssuers` (`PRAMANA_CRLS`). A missing or expired list refuses.
+- Certificate revocation lists for `TrustedIssuers` (`PRAMANA_CRLS`). Without a current, complete
+  list from every issuer, the payment is refused.
 - A rate limit per client, 600 requests a minute by default (`PRAMANA_RATE_PER_MINUTE`).
 - A caller can choose the reservation id, so a hold can be cancelled when the answer was lost.
   Only the audience that made a hold can cancel it.
