@@ -14,6 +14,7 @@ Status codes fail closed
     400  malformed request, no decision reached
     401  no valid API key, nothing was read
     413  request too large, no decision reached
+    429  too many requests from this client, nothing was read
     500  internal error, no decision reached
     503  not configured or a store did not answer, no decision reached
 
@@ -58,6 +59,7 @@ from pramana import __version__
 from pramana.adapters.ap2 import Presentation
 from pramana.adapters.ap2_gate import Ap2Gate
 from pramana.gateway.clients import ApiClient, ApiClients
+from pramana.gateway.limits import RateLimit
 from pramana.gateway.models import (
     Ap2CancelRequest,
     Ap2CancelResponse,
@@ -80,16 +82,24 @@ ELAPSED_HEADER: Final = "x-pramana-elapsed-ms"
 DECISION_HEADER: Final = "x-pramana-decision"
 POLICY_HEADER: Final = "x-pramana-policy-version"
 MAX_BODY_BYTES: Final = 262_144
+DEFAULT_RATE: Final = 600
 
 
 class _RefusedError(Exception):
     """No decision was reached, for a reason the caller may be told."""
 
-    def __init__(self, status_code: int, error: str, detail: str) -> None:
+    def __init__(
+        self,
+        status_code: int,
+        error: str,
+        detail: str,
+        headers: dict[str, str] | None = None,
+    ) -> None:
         super().__init__(error)
         self.status_code = status_code
         self.error = error
         self.detail = detail
+        self.headers = headers
 
 
 class LimitedRoute(APIRoute):
@@ -125,6 +135,15 @@ class _KeyedRoute(LimitedRoute):
                     status.HTTP_401_UNAUTHORIZED,
                     "unauthorized",
                     "A valid API key is required: Authorization: Bearer <key>.",
+                    {"www-authenticate": "Bearer"},
+                )
+            wait = request.app.state.rate.wait_s(client.name)
+            if wait:
+                raise _RefusedError(
+                    status.HTTP_429_TOO_MANY_REQUESTS,
+                    "rate_limited",
+                    "Too many requests. Nothing was read or decided.",
+                    {"retry-after": str(wait)},
                 )
             request.state.client = client
             response: Response = await handle(request)
@@ -204,7 +223,11 @@ def evaluate_reported(
 
 
 def create_app(
-    kernel: Kernel, *, clients: ApiClients, ap2: Ap2Gate | None = None
+    kernel: Kernel,
+    *,
+    clients: ApiClients,
+    ap2: Ap2Gate | None = None,
+    rate_per_minute: int = DEFAULT_RATE,
 ) -> FastAPI:
     """Build the API around an already-constructed kernel.
 
@@ -224,6 +247,7 @@ def create_app(
     app.state.kernel = kernel
     app.state.clients = clients
     app.state.ap2 = ap2
+    app.state.rate = RateLimit(rate_per_minute)
 
     # -- middleware --------------------------------------------------------
 
@@ -260,13 +284,12 @@ def create_app(
 
     @app.exception_handler(_RefusedError)
     async def _on_refused(request: Request, exc: _RefusedError) -> JSONResponse:
-        unauthorized = exc.status_code == status.HTTP_401_UNAUTHORIZED
         return JSONResponse(
             status_code=exc.status_code,
             content=ErrorResponse(
                 error=exc.error, detail=exc.detail, trace_id=_trace_of(request)
             ).model_dump(),
-            headers={"www-authenticate": "Bearer"} if unauthorized else None,
+            headers=exc.headers,
         )
 
     @app.exception_handler(Exception)
@@ -296,6 +319,7 @@ def create_app(
             400: {"model": ErrorResponse, "description": "Malformed request."},
             401: {"model": ErrorResponse, "description": "No valid API key."},
             413: {"model": ErrorResponse, "description": "Request too large."},
+            429: {"model": ErrorResponse, "description": "Too many requests."},
         },
     )
 
@@ -338,6 +362,7 @@ def create_app(
             ),
             risk_context=body.risk_context,
             traceparent=request.headers.get(TRACEPARENT_HEADER),
+            reservation=body.reservation,
         )
         return _decided(decision.result, Ap2DecideResponse.from_decision(decision))
 
@@ -352,7 +377,8 @@ def create_app(
     def cancel(body: Ap2CancelRequest, request: Request) -> Ap2CancelResponse:
         """Never call this for a payment that may have gone out."""
         try:
-            released = _ap2(request).release(body.reservation)
+            client: ApiClient = request.state.client
+            released = _ap2(request).release(body.reservation, client.audience)
         except StateUnavailableError as exc:
             raise _RefusedError(
                 status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -429,8 +455,12 @@ def default_app() -> FastAPI:
       Without it every request that needs a key is refused
     * ``PRAMANA_ISSUERS`` -- path to the issuers you trust: a PEM file of root
       certificates, or a JSON Web Key Set. Without it the AP2 routes answer 503
-    * ``PRAMANA_STATE``   -- path to the payment state (default: ``var/state.sqlite``).
-      Must be on a local disk that survives a restart
+    * ``PRAMANA_CRLS``    -- path to a PEM file of certificate revocation lists. Without
+      it, revoked certificates are not noticed
+    * ``PRAMANA_STATE``   -- path to the payment state (default: ``var/state.sqlite``),
+      on a local disk that survives a restart. A ``postgresql://`` address instead lets
+      gates on several machines share it
+    * ``PRAMANA_RATE_PER_MINUTE`` -- requests one client may send (default: 600)
 
     A file that is named but cannot be used stops the server from starting.
     """
@@ -441,7 +471,7 @@ def default_app() -> FastAPI:
         EvidenceLedger,
         JsonlStore,
     )
-    from pramana.kernel.state import SqliteState  # noqa: PLC0415
+    from pramana.kernel.state import PaymentState, SqliteState  # noqa: PLC0415
     from pramana.kernel.verify.policy import (  # noqa: PLC0415
         builtin_policy,
         load_policy,
@@ -459,7 +489,25 @@ def default_app() -> FastAPI:
     issuers_path = os.environ.get("PRAMANA_ISSUERS")
     ap2 = None
     if issuers_path:
-        state = SqliteState(os.environ.get("PRAMANA_STATE") or "var/state.sqlite")
-        trust = TrustedIssuers.load(Path(issuers_path))
+        crls = os.environ.get("PRAMANA_CRLS")
+        trust = TrustedIssuers.load(
+            Path(issuers_path), revocations=Path(crls) if crls else None
+        )
+        where = os.environ.get("PRAMANA_STATE") or "var/state.sqlite"
+        state: PaymentState
+        if where.startswith(("postgresql://", "postgres://")):
+            from pramana.kernel.state_postgres import PostgresState  # noqa: PLC0415
+
+            state = PostgresState(where)
+        elif "://" in where or "=" in where:
+            # SQLite would make a file of that name, and nothing would be shared.
+            # Not echoed: it may hold a password.
+            raise ValueError(
+                "PRAMANA_STATE must be a file path without '=' or an address that "
+                "starts with postgresql://"
+            )
+        else:
+            state = SqliteState(where)
         ap2 = Ap2Gate(kernel, state=state, trust=trust)
-    return create_app(kernel, clients=clients, ap2=ap2)
+    rate = int(os.environ.get("PRAMANA_RATE_PER_MINUTE") or DEFAULT_RATE)
+    return create_app(kernel, clients=clients, ap2=ap2, rate_per_minute=rate)

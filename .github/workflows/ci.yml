@@ -48,6 +48,19 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
+    # The shared payment state is tested against the real thing.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test-only
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      PRAMANA_TEST_POSTGRES: postgresql://postgres:test-only@127.0.0.1:5432/postgres
+      PRAMANA_REQUIRE_POSTGRES: "1"
     steps:
       - uses: actions/checkout@v7
 

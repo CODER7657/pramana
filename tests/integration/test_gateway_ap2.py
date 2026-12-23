@@ -282,6 +282,41 @@ class TestCancel:
         assert site.post(CANCEL, {"reservation": held}).json() == {"released": False}
         assert site.post(DECIDE, order(site.user.pay(CAP))).status_code == 200
 
+    def test_another_client_cannot_cancel_it(self, site: Site) -> None:
+        held = site.post(DECIDE, order(site.user.pay(CAP))).json()["reservation"]
+        stolen = site.post(CANCEL, {"reservation": held}, who="other")
+        assert stolen.json() == {"released": False}
+        assert site.post(DECIDE, order(site.user.pay(1))).status_code == 403
+        assert site.post(CANCEL, {"reservation": held}).json() == {"released": True}
+
+    def test_a_lost_answer_can_still_be_cancelled(self, site: Site) -> None:
+        mine = "ab" * 16
+        sent = site.post(DECIDE, order(site.user.pay(CAP), reservation=mine))
+        assert sent.json()["reservation"] == mine
+        assert site.post(CANCEL, {"reservation": mine}).json() == {"released": True}
+        assert site.post(DECIDE, order(site.user.pay(CAP))).status_code == 200
+
+    def test_a_refused_repeat_cannot_free_the_payment_it_repeats(
+        self, site: Site
+    ) -> None:
+        body = order(site.user.pay(CAP))
+        assert site.post(DECIDE, body | {"reservation": "a" * 32}).status_code == 200
+        assert site.post(DECIDE, body | {"reservation": "b" * 32}).status_code == 403
+        assert not site.post(CANCEL, {"reservation": "b" * 32}).json()["released"]
+        assert site.post(DECIDE, order(site.user.pay(1))).status_code == 403
+
+    def test_a_reservation_used_twice_refuses_and_keeps_the_first(
+        self, site: Site
+    ) -> None:
+        for amount, code in ((CAP // 2, 200), (1, 403)):
+            sent = site.post(
+                DECIDE, order(site.user.pay(amount), reservation="c" * 32)
+            )
+            assert sent.status_code == code
+        assert blocking(sent) == {"mandate.budget"}
+        assert sent.json()["reservation"] is None
+        assert site.post(CANCEL, {"reservation": "c" * 32}).json()["released"]
+
     @pytest.mark.parametrize("bad", ["", "%", "A" * 32, "0" * 31, None, 1])
     def test_a_bad_reservation_is_malformed(self, site: Site, bad: Any) -> None:
         assert site.post(CANCEL, {"reservation": bad}).status_code == 400
@@ -299,10 +334,42 @@ class TestCancel:
         assert "private detail" not in response.text
 
 
+class TestRateLimit:
+    def test_one_client_is_slowed_and_the_other_is_not(self, tmp_path: Path) -> None:
+        clients, headers = registry(shop=AUD, other="https://other.example")
+        ledger = EvidenceLedger(MemoryStore())
+        app = gateway.create_app(
+            Kernel(builtin_policy(), ledger=ledger), clients=clients, rate_per_minute=2
+        )
+        http = TestClient(app)
+        for _ in range(5):
+            assert http.post(EVALUATE, json={}).status_code == 401
+        codes = [
+            http.post(EVALUATE, json={}, headers=headers["shop"]) for _ in range(3)
+        ]
+        assert [r.status_code for r in codes] == [400, 400, 429]
+        assert int(codes[-1].headers["retry-after"]) > 0
+        assert "decision" not in codes[-1].json()
+        other = http.post(EVALUATE, json={}, headers=headers["other"])
+        assert other.status_code == 400
+
+    @pytest.mark.parametrize("value", ["0", "-5", "many", "1.5"])
+    def test_a_bad_limit_stops_the_start(
+        self, value: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("PRAMANA_LEDGER", str(tmp_path / "ledger.jsonl"))
+        monkeypatch.setenv("PRAMANA_RATE_PER_MINUTE", value)
+        with pytest.raises(ValueError):
+            gateway.default_app()
+
+
 class TestStartUp:
     @pytest.fixture(autouse=True)
     def _paths(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        for name in ("PRAMANA_CLIENTS", "PRAMANA_ISSUERS", "PRAMANA_POLICY"):
+        for name in (
+            "PRAMANA_CLIENTS", "PRAMANA_ISSUERS", "PRAMANA_POLICY", "PRAMANA_CRLS",
+            "PRAMANA_RATE_PER_MINUTE",
+        ):
             monkeypatch.delenv(name, raising=False)
         monkeypatch.setenv("PRAMANA_LEDGER", str(tmp_path / "ledger.jsonl"))
         monkeypatch.setenv("PRAMANA_STATE", str(tmp_path / "state.sqlite"))
@@ -351,6 +418,53 @@ class TestStartUp:
             with TestClient(gateway.default_app()) as http:
                 codes.append(http.post(DECIDE, json=body, headers=headers).status_code)
         assert codes == [200, 403]
+
+    def test_a_missing_revocation_file_stops_the_start(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        roots = tmp_path / "roots.pem"
+        roots.write_bytes(Party("Root", ca=True).cert.public_bytes(Encoding.PEM))
+        monkeypatch.setenv("PRAMANA_ISSUERS", str(roots))
+        gateway.default_app()
+        monkeypatch.setenv("PRAMANA_CRLS", str(tmp_path / "missing.pem"))
+        with pytest.raises(ValueError, match="revocation lists"):
+            gateway.default_app()
+
+    @pytest.mark.parametrize(
+        "address",
+        [
+            "host=db.internal dbname=pramana password=hidden",
+            "PostgreSQL://gate:hidden@db.internal/pramana",
+            "postgresql+psycopg://gate:hidden@db.internal/pramana",
+            " postgresql://gate:hidden@db.internal/pramana",
+            "mysql://gate:hidden@db.internal/pramana",
+        ],
+        ids=["keywords", "capitals", "driver", "space", "other"],
+    )
+    def test_an_address_never_becomes_a_local_file(
+        self, address: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        roots, empty = tmp_path / "roots.pem", tmp_path / "empty"
+        roots.write_bytes(Party("Root", ca=True).cert.public_bytes(Encoding.PEM))
+        empty.mkdir()
+        monkeypatch.chdir(empty)
+        monkeypatch.setenv("PRAMANA_ISSUERS", str(roots))
+        monkeypatch.setenv("PRAMANA_STATE", address)
+        with pytest.raises(ValueError, match="PRAMANA_STATE") as caught:
+            gateway.default_app()
+        assert "hidden" not in str(caught.value)
+        assert not list(empty.iterdir())
+
+    def test_an_unreachable_shared_store_stops_the_start(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        roots = tmp_path / "roots.pem"
+        roots.write_bytes(Party("Root", ca=True).cert.public_bytes(Encoding.PEM))
+        monkeypatch.setenv("PRAMANA_ISSUERS", str(roots))
+        monkeypatch.setenv("PRAMANA_STATE", "postgresql://gate:hidden@127.0.0.1:1/x")
+        with pytest.raises(StateUnavailableError) as caught:
+            gateway.default_app()
+        assert "hidden" not in str(caught.value)
 
     @pytest.mark.parametrize("name", ["PRAMANA_CLIENTS", "PRAMANA_ISSUERS"])
     def test_a_named_file_that_is_missing_stops_the_start(

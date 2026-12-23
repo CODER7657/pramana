@@ -669,7 +669,7 @@ class TestItNeverCrashes:
         method: str,
         obligation: str,
     ) -> None:
-        def _down(*_args: Any) -> None:
+        def _down(*_args: Any, **_named: object) -> None:
             raise StateUnavailableError("down")
 
         user = User()
@@ -680,7 +680,7 @@ class TestItNeverCrashes:
     def test_a_failed_release_keeps_the_money_held(
         self, open_shop: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        def _down(*_args: Any) -> None:
+        def _down(*_args: Any, **_named: object) -> None:
             raise StateUnavailableError("down")
 
         user = User()

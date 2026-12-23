@@ -6,7 +6,7 @@ compare payees and choose a safe key provider, and a mistake in any of them let 
 payment through. :class:`Ap2Gate` works those out itself:
 
 * **issuer** -- only keys and roots in :class:`TrustedIssuers`
-* **replay** -- each nonce once, for every gate that shares the state file
+* **replay** -- each nonce once, for every gate that shares the payment state
 * **budget** -- the amount is held against the signed cap in the same step that
   checks it, so two payments cannot both read the old total
 * **payee** -- must equal an entry the user signed, field for field. AP2 compares
@@ -18,7 +18,8 @@ payment through. :class:`Ap2Gate` works those out itself:
 The amount and the payee come from the signed payment, never from the caller. Pay
 exactly what :attr:`Ap2Decision.payment` says.
 
-What it does not do. Gates on different machines do not share a state file. It
+What it does not do. Gates on different machines share payment state only through
+:class:`~pramana.kernel.state_postgres.PostgresState`, not through a file. It
 cannot see where money really goes, only the payee AP2 describes. The caller still
 answers for ``mandate.not_expired`` and the merchant's own rules.
 """
@@ -32,6 +33,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from typing import Any, Final
+from uuid import uuid4
 
 from jwcrypto.common import base64url_decode, base64url_encode
 
@@ -44,7 +46,7 @@ from pramana.adapters.ap2 import (
 )
 from pramana.adapters.ap2_trust import TrustedIssuers
 from pramana.kernel.gate import GateResult, Kernel, PaymentRequest
-from pramana.kernel.state import Hold, SqliteState, StateUnavailableError
+from pramana.kernel.state import Hold, PaymentState, StateUnavailableError
 from pramana.kernel.verdict import Obligation, ObligationSource, ObligationStatus
 from pramana.kernel.verify.rbi import PaymentFacts
 
@@ -76,7 +78,10 @@ class Ap2Decision:
     """The verified ``PaymentMandate``, or ``None`` if there was none to read."""
 
     reservation: str | None
-    """The hold on the budget. Kept when allowed; pass it to :meth:`Ap2Gate.cancel`."""
+    """The hold on the budget, kept only when the payment is allowed."""
+
+    audience: str
+    """Whose payment this is. Only the same audience can cancel it."""
 
     @property
     def is_allowed(self) -> bool:
@@ -105,7 +110,7 @@ class Ap2Gate:
         self,
         kernel: Kernel,
         *,
-        state: SqliteState,
+        state: PaymentState,
         trust: TrustedIssuers,
         caller_checks: Collection[str] = (),
     ) -> None:
@@ -132,8 +137,17 @@ class Ap2Gate:
         merchant_results: Sequence[Obligation] = (),
         risk_context: Mapping[str, Any] | None = None,
         traceparent: str | None = None,
+        reservation: str | None = None,
     ) -> Ap2Decision:
-        """Decide one payment. The amount in ``facts`` is replaced by the signed one."""
+        """Decide one payment. The amount in ``facts`` is replaced by the signed one.
+
+        ``reservation`` names the hold in advance, so that a caller who never gets
+        the answer can still cancel. Make a new random one for every call: a refused
+        repeat must not be able to cancel the payment it repeats.
+        """
+        audience = presentation.expected_aud
+        reservation = reservation or uuid4().hex
+        hold_id = _owned(reservation, audience)
         reading = read_presentation(
             presentation,
             resolve_issuer_key=self._trust,
@@ -175,11 +189,13 @@ class Ap2Gate:
             payee = _payee(signed)
             budget, holds = _budget(signed)
 
-        reservation = None
+        held = False
         if holds is not None:
             others = (chain, pinned, nonce, payee, *mandate_results, *merchant_results)
             refused = any(o.status.is_blocking for o in others)
-            budget, reservation = self._hold(holds, budget, look_only=refused)
+            budget, held = self._hold(
+                holds, budget, hold_id=None if refused else hold_id
+            )
 
         result = self._kernel.evaluate(
             PaymentRequest(
@@ -192,10 +208,15 @@ class Ap2Gate:
                 traceparent=traceparent,
             )
         )
-        if reservation is not None and not result.is_allowed:
-            self._give_back(reservation)
-            reservation = None
-        return Ap2Decision(result, signed.payment if signed else None, reservation)
+        if held and not result.is_allowed:
+            self._give_back(hold_id)
+            held = False
+        return Ap2Decision(
+            result,
+            signed.payment if signed else None,
+            reservation if held else None,
+            audience,
+        )
 
     def cancel(self, decision: Ap2Decision) -> bool:
         """Give the money back to the budget when an allowed payment was not made.
@@ -206,11 +227,14 @@ class Ap2Gate:
         """
         if decision.reservation is None:
             return False
-        return self.release(decision.reservation)
+        return self.release(decision.reservation, decision.audience)
 
-    def release(self, reservation: str) -> bool:
-        """:meth:`cancel` for a caller that kept only the reservation id."""
-        return self._state.release(reservation)
+    def release(self, reservation: str, audience: str) -> bool:
+        """:meth:`cancel` for a caller that kept only the reservation id.
+
+        False if this audience has no such hold, whoever else may have one.
+        """
+        return self._state.release(_owned(reservation, audience))
 
     # -- the checks --------------------------------------------------------
 
@@ -232,24 +256,24 @@ class Ap2Gate:
         )
 
     def _hold(
-        self, holds: tuple[Hold, ...], budget: Obligation, *, look_only: bool
-    ) -> tuple[Obligation, str | None]:
+        self, holds: tuple[Hold, ...], budget: Obligation, *, hold_id: str | None
+    ) -> tuple[Obligation, bool]:
         """Check the cap and take the money in one step.
 
-        A payment that is refused anyway only looks, so it cannot tie up a budget.
+        A payment that is refused anyway has no ``hold_id`` and only looks, so it
+        cannot tie up a budget.
         """
         try:
-            if look_only:
-                reservation, fits = None, self._state.fits(holds)
+            if hold_id is None:
+                fits = self._state.fits(holds)
             else:
-                reservation = self._state.reserve(holds)
-                fits = reservation is not None
+                fits = self._state.reserve(holds, reservation_id=hold_id) is not None
         except StateUnavailableError as exc:
             logger.warning("budget store unavailable: %s", exc)
             detail = "The store of past spending did not answer."
-            return _said(BUDGET, _UNKNOWN, detail, ObligationSource.MANDATE), None
+            return _said(BUDGET, _UNKNOWN, detail, ObligationSource.MANDATE), False
         if fits:
-            return budget, reservation
+            return budget, hold_id is not None
         return (
             _said(
                 BUDGET,
@@ -257,7 +281,7 @@ class Ap2Gate:
                 "This payment and what was already spent exceed the signed cap.",
                 ObligationSource.MANDATE,
             ),
-            None,
+            False,
         )
 
     def _give_back(self, reservation: str) -> None:
@@ -461,6 +485,11 @@ def _cap_paise(rupees: float) -> int | None:
 def _receipt_reference(token: str) -> str:
     """SHA-256 of the closed mandate's JWT: AP2's own stable receipt reference."""
     return _digest(token.rsplit("~~", 1)[-1].split("~", 1)[0])
+
+
+def _owned(reservation: str, audience: str) -> str:
+    """How a hold is stored, so that one audience cannot name another's."""
+    return _digest(f"{_digest(audience)}:{reservation}")
 
 
 def _digest(text: str) -> str:
