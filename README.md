@@ -29,7 +29,7 @@ the type system, not by convention. See [ADR-0001](docs/adr/0001-deterministic-m
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue.svg)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-908%20passing-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-991%20passing-brightgreen.svg)](tests/)
 [![Coverage](https://img.shields.io/badge/coverage-95%25-brightgreen.svg)](POSTMORTEM.md)
 
 > **We found two defects in Google's AP2 reference implementation while building
@@ -277,7 +277,7 @@ logic, so the API, the CLI and the benchmark cannot disagree about what is autho
 flowchart TD
     K["Kernel.evaluate<br/>one implementation"]
     K --> M1["1 · Library<br/>imported into the existing<br/>authorization path"]
-    K --> M2["2 · Service<br/>POST /v1/evaluate<br/>200 allow · 403 reject"]
+    K --> M2["2 · Service<br/>POST /v1/ap2/decide<br/>200 allow · 403 reject"]
     K --> M3["3 · Evidence layer<br/>hash-chained ledger<br/>for dispute defence"]
     K --> M4["4 · Policy console<br/>counterfactual replay<br/>before a rule ships"]
 ```
@@ -311,18 +311,49 @@ candidate would allow an attack the current policy blocks.
 Mode 2 above, with the wire contract spelled out.
 
 ```bash
+pramana keygen --name shop --audience https://shop.example
+```
+
+This prints an API key once, and an entry for a clients file: `{"clients": [ ...entries ]}`.
+The file holds only the key's SHA-256. Give a client two digests to change its key without
+downtime, and restart to apply a change.
+
+```bash
+export PRAMANA_CLIENTS=clients.json      # who may ask
+export PRAMANA_ISSUERS=issuers.pem       # whose mandates count: PEM roots, or a JSON Web Key Set
+export PRAMANA_STATE=/var/lib/pramana/state.sqlite   # used nonces and held money
+export PRAMANA_LEDGER=/var/lib/pramana/ledger.jsonl
 uvicorn pramana.gateway.app:default_app --factory
 ```
 
-```
-POST /v1/evaluate  ->  HTTP 403   decision: reject
-                       blocking:  ['rbi.afa_threshold']
-                       x-pramana-elapsed-ms: 1.274
+| Route | Key | What it does |
+| --- | --- | --- |
+| `POST /v1/ap2/decide` | yes | Checks one signed AP2 payment with `Ap2Gate` and holds the money. Pay exactly the `payment` it returns |
+| `POST /v1/ap2/cancel` | yes | Gives the money back to the budget when you did not pay. Never call it for a payment that may have gone out |
+| `POST /v1/evaluate` | yes | Applies the policy to checks **you** ran. It believes the results you report |
+| `GET /health`, `GET /v1/policy` | no | Status, and the rules in force |
+
+```bash
+curl -X POST https://gate.internal/v1/ap2/decide \
+  -H "Authorization: Bearer $PRAMANA_KEY" -H "Content-Type: application/json" \
+  -d '{"token": "<the AP2 presentation>", "nonce": "<the nonce you gave the agent>",
+       "facts": {"category": "groceries", "afa_performed": false},
+       "mandate_obligations": [], "merchant_obligations": []}'
 ```
 
-**Status codes fail closed.** `200` allow, `403` reject with the full verdict in
-the body, `400`/`500` for a request that reached no decision — and those carry no
-`decision` field at all, so there is nothing for a careless caller to misread.
+This example is refused, and the answer lists every fact and check that is still missing.
+
+The key is checked before the body is read. A key belongs to one audience, so one merchant
+cannot use a payment signed for another. The amount comes from the signature and cannot be
+sent. With no clients configured, everybody is refused.
+
+**Status codes fail closed.** `200` allow, `403` reject with the full verdict in the body.
+`400`, `401`, `413`, `500` and `503` mean that no decision was reached, and carry no `decision`
+field at all, so there is nothing for a careless caller to misread.
+
+**What it does not do.** There is no rate limit and no TLS: put it behind a proxy that has
+both. Any client that knows a reservation id can cancel it. If the answer to an allowed
+payment is lost on the way, its nonce is used and its money stays held.
 
 Returning `200` with `decision: reject` would be more RESTful — the evaluation
 *did* succeed, the payment merely wasn't authorised. It would also make the lazy
@@ -373,7 +404,7 @@ reimplement them. It supplies the enforcement layer AP2 deliberately leaves to t
 | | What AP2 provides | What PRAMANA adds |
 | --- | --- | --- |
 | **Constraint presence** | Evaluates constraints that are present | Requires policy-declared constraints to *be* present; absence is `INDETERMINATE`, which rejects |
-| **Mandate context** | Defines `MandateContext`, never persists it | `Ap2Gate` keeps the running total and holds the money in one step ([`V7`](#fourteen-scenarios-someone-else-wrote)). Over `POST /v1/evaluate` the caller must do that |
+| **Mandate context** | Defines `MandateContext`, never persists it | `Ap2Gate` keeps the running total and holds the money in one step ([`V7`](#fourteen-scenarios-someone-else-wrote)). `POST /v1/ap2/decide` uses it. Over `POST /v1/evaluate` the caller must do that |
 | **Jurisdiction** | Neutral by design | RBI E-mandate Framework, 2026, as executable predicates |
 | **Policy source** | Constraints come *from* the mandate | Merchant policy a mandate cannot weaken |
 | **Audit** | Signed receipts | Hash-chained evidence ledger anchored on the receipt reference |
@@ -416,7 +447,7 @@ in a dispute can recompute the hash from the same facts in a different language.
 ## Status
 
 Honest, and updated as it changes. First build session, 2026-08-23.
-**908 tests**, all green. That number is asserted by a test, so it cannot drift.
+**991 tests**, all green. That number is asserted by a test, so it cannot drift.
 
 **Mutation score of the evaluator: 65.3%** (960 of 1,470 mutants killed, 2026-11-09).
 A weekly job ([`mutation.yml`](.github/workflows/mutation.yml), also on any pull request that
@@ -427,12 +458,13 @@ no test notices yet. That is the next place tests are needed.
 | Component | State |
 | --- | --- |
 | Verdict kernel — invariants, JCS canonicalisation | **Built** |
-| CLI — `chain`/`finding`/`cost`/`counterfactual`/`demo`/`verify`/`explain`/`inject`/`dispute`/`replay`/`providers` | **Built** |
+| CLI — `chain`/`finding`/`cost`/`counterfactual`/`demo`/`verify`/`explain`/`keygen`/`inject`/`dispute`/`replay`/`providers` | **Built** |
 | Legitimate corpus + false-positive cost in rupees | **Built** |
 | Counterfactual policy replay (blast radius before shipping) | **Built**, over the corpus — not production history |
 | AP2 chain verification spike | **Built**, reproduces the finding |
 | **AP2 adapter** — chain verified, disclosures pinned | **Built**, computes what it used to require |
-| **AP2 gate** — issuer trust, replay, running budget, exact payee | **Built**, one machine. The demo site and `POST /v1/evaluate` do not use it |
+| **AP2 gate** — issuer trust, replay, running budget, exact payee | **Built**, one machine. Behind `POST /v1/ap2/decide` and the demo shop. `POST /v1/evaluate` does not use it |
+| **API keys** — hashed, one audience each, checked before the body | **Built**. No rate limit |
 | LLM provider chain — Cerebras → Groq → NVIDIA, cache, offline | **Built** |
 | Verdict explainer + prompt-injection boundary | **Built** |
 | Evidence ledger (C5) - hash-chained, tamper-evident | **Built** |
@@ -634,8 +666,8 @@ this gate stops. **Three. Two more in part, and nine happen where the gate canno
 
 The first run, on 2026-12-23, stopped none completely: five of our attack cases got through. We
 then built [`Ap2Gate`](pramana/adapters/ap2_gate.py) to close them, so this is a regression test
-now, **not independent evidence**. The results are for `Ap2Gate`. A caller that uses
-`POST /v1/evaluate` still has to do these checks itself.
+now, **not independent evidence**. The results are for `Ap2Gate`, which
+`POST /v1/ap2/decide` uses. A caller of `POST /v1/evaluate` still has to do these checks itself.
 
 **These are our own recreations, written from the public descriptions. They are not AIP-Bench,
 and the results are not comparable with its published scores.** The descriptions are by Louck
@@ -736,9 +768,8 @@ if decision.is_allowed:
 - Certificates are not checked for **revocation**.
 - Only caps in **INR** are supported. Any other currency is refused.
 
-`A-AP2-11` is out of scope because it concerns another server, but `POST /v1/evaluate` has no
-login either. It trusts whoever can reach it, so keep it on a private network behind your own
-authentication.
+`A-AP2-11` is out of scope because it concerns another server. Our own server had the same gap
+until 2026-12-23: `POST /v1/evaluate` had no login. It now needs an API key.
 
 ### The false-positive side, in rupees
 

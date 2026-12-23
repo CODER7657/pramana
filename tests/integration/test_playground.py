@@ -59,7 +59,9 @@ def test_verdict_region_is_a_polite_live_region(html: str) -> None:
 
 
 def test_posts_to_evaluate_endpoint_and_reads_headers(html: str) -> None:
-    assert "fetch('/v1/evaluate'" in html
+    assert "fetch('/demo/evaluate'" in html
+    assert "fetch('/v1/" not in html, "the public page has no key to send"
+    assert "Nothing here authorises a payment." in html
     assert "x-pramana-elapsed-ms" in html
     assert "x-pramana-policy-version" in html
 
@@ -114,7 +116,8 @@ class TestCheckoutPage:
     def test_states_what_is_simulated_and_what_ap2_is_not_given(
         self, page: str
     ) -> None:
-        assert "payee in scope, mandate not expired and category accepted" in page
+        assert "So are two answers the shop's backend would normally give" in page
+        assert ": mandate not expired and category accepted." in page
         assert "keeps no history between attempts" in page
         assert "check ran and passed" not in page
 

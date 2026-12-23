@@ -44,3 +44,6 @@ Thumbs.db
 
 # mutmut
 mutants/
+
+# The gate's client list (hashes only, but nobody else's business)
+clients.json

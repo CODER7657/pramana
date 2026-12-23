@@ -13,9 +13,11 @@ public web root.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from itertools import pairwise
+from pathlib import Path
 from typing import Any, Final
 
 from cryptography import x509
@@ -51,6 +53,28 @@ class TrustedIssuers:
                 "no trusted issuer: configure at least one key or one root "
                 "certificate, or every self-signed mandate would be accepted"
             )
+
+    @classmethod
+    def load(cls, path: Path) -> TrustedIssuers:
+        """Read a PEM file of root certificates, or a JSON Web Key Set.
+
+        Raises ``ValueError`` for anything unusable, so a typo stops the start-up.
+        """
+        try:
+            raw = path.read_bytes()
+            if raw.lstrip().startswith(b"-----BEGIN"):
+                return cls(roots=x509.load_pem_x509_certificates(raw))
+            entries = json.loads(raw)["keys"]
+            keys = {entry["kid"]: JWK(**entry) for entry in entries}
+        except Exception as exc:
+            raise ValueError(f"cannot read trusted issuers from {path}") from exc
+        if len(keys) != len(entries) or not all(
+            isinstance(kid, str) and kid for kid in keys
+        ):
+            raise ValueError("every trusted issuer key needs its own kid")
+        if any(key.get("kty") != "EC" or key.has_private for key in keys.values()):
+            raise ValueError("trusted issuer keys must be public EC keys")
+        return cls(keys=keys)
 
     def __call__(self, token: Any) -> JWK:
         """The key for the root hop. Whether it signed the token is AP2's check."""

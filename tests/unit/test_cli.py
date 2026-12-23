@@ -16,6 +16,34 @@ import pytest
 
 from pramana.adapters.ap2_chain import installed_ap2_commit
 from pramana.cli import build_parser, main
+from pramana.gateway.clients import ApiClient, ApiClients
+
+
+def test_keygen_round_trip(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["keygen", "--name", "shop", "--audience", "https://shop.example"]) == 0
+    output = capsys.readouterr()
+    key = output.out.splitlines()[0]
+    assert output.out.count(key) == 1
+    assert "cannot be shown again" in output.out
+    assert not output.err
+    entry = json.loads(output.out[output.out.index("{"):])
+    path = tmp_path / "clients.json"
+    path.write_text(json.dumps({"clients": [entry]}), encoding="utf-8")
+    assert ApiClients.load(path).authenticate(f"Bearer {key}") == ApiClient(
+        "shop", "https://shop.example"
+    )
+
+
+def test_keygen_rejects_invalid_fields(capsys: pytest.CaptureFixture[str]) -> None:
+    for field, limit in (("name", 128), ("audience", 512)):
+        for value in ("", " \t", "a" * (limit + 1)):
+            fields = {"name": "shop", "audience": "https://shop.example"}
+            fields[field] = value
+            args = ["--name", fields["name"], "--audience", fields["audience"]]
+            assert main(["keygen", *args]) != 0
+            output = capsys.readouterr()
+            assert field in output.err
+            assert not output.out
 
 
 @pytest.fixture(autouse=True)

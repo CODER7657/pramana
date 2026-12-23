@@ -25,11 +25,13 @@ from pramana.kernel.ledger.chain_log import EvidenceLedger, MemoryStore
 from pramana.kernel.risk.signals import RiskBand, RiskSignal
 from pramana.kernel.verify.policy import builtin_policy
 from pramana.kernel.verify.rbi import PaymentFacts
+from tests.keys import registry
 
 NOW = datetime(2026, 8, 23, 12, 0, tzinfo=UTC)
 REF = hashlib.sha256(b"mandate").hexdigest()
 INBOUND = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
 POLICY = builtin_policy()
+CLIENTS, HEADERS = registry(shop="https://shop.example")
 
 
 class FixedRisk:
@@ -43,7 +45,11 @@ class FixedRisk:
 
 def client(**kw: Any) -> TestClient:
     kw.setdefault("ledger", EvidenceLedger(MemoryStore()))
-    return TestClient(create_app(Kernel(POLICY, **kw)), raise_server_exceptions=False)
+    return TestClient(
+        create_app(Kernel(POLICY, **kw), clients=CLIENTS),
+        raise_server_exceptions=False,
+        headers=HEADERS["shop"],
+    )
 
 
 def ob(ident: str, source: str, status: str = "satisfied") -> dict[str, Any]:
@@ -127,9 +133,9 @@ class TestFailClosedStatusCodes:
             def evaluate(self, _request: PaymentRequest) -> Any:
                 raise RuntimeError("kernel exploded")
 
-        app = create_app(Exploding())  # type: ignore[arg-type]
+        app = create_app(Exploding(), clients=CLIENTS)  # type: ignore[arg-type]
         response = TestClient(app, raise_server_exceptions=False).post(
-            "/v1/evaluate", json=body()
+            "/v1/evaluate", json=body(), headers=HEADERS["shop"]
         )
         assert response.status_code == 500
         assert "decision" not in response.json()
@@ -143,9 +149,9 @@ class TestFailClosedStatusCodes:
             def evaluate(self, _request: PaymentRequest) -> Any:
                 raise RuntimeError("secret internal detail")
 
-        app = create_app(Exploding())  # type: ignore[arg-type]
+        app = create_app(Exploding(), clients=CLIENTS)  # type: ignore[arg-type]
         payload = TestClient(app, raise_server_exceptions=False).post(
-            "/v1/evaluate", json=body()
+            "/v1/evaluate", json=body(), headers=HEADERS["shop"]
         ).json()
         assert "secret internal detail" not in str(payload)
         assert "Incident" in payload["detail"]

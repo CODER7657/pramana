@@ -17,6 +17,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -24,8 +25,12 @@ from pydantic import (
     model_validator,
 )
 
+from pramana.adapters.ap2_gate import COMPUTED, Ap2Decision
 from pramana.kernel.gate import GateResult
 from pramana.kernel.verdict import Obligation, ObligationSource, ObligationStatus
+
+MAX_TOKEN_CHARS = 65_536
+"""Far above a real AP2 chain, which is a few thousand characters."""
 
 Sha256Hex = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
@@ -165,6 +170,73 @@ class EvaluateRequest(BaseModel):
         return self
 
 
+class Ap2FactsIn(BaseModel):
+    """The facts AP2 does not carry.
+
+    Amount and currency are missing on purpose. They come from the signed payment,
+    and accepting a second copy would invite the caller to believe it was used.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    category: str | None = Field(default=None, max_length=64)
+    afa_performed: bool | None = None
+    afa_at_registration: bool | None = None
+    pre_debit_notice_at: AwareDatetime | None = None
+    execution_at: AwareDatetime | None = None
+    mandate_valid_from: AwareDatetime | None = None
+    mandate_valid_until: AwareDatetime | None = None
+
+
+class Ap2DecideRequest(BaseModel):
+    """One signed AP2 presentation. The audience is the client's own, set in config."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(min_length=1, max_length=MAX_TOKEN_CHARS)
+    nonce: str = Field(
+        min_length=1,
+        max_length=256,
+        description="The nonce your shop gave the agent for this payment",
+    )
+    facts: Ap2FactsIn = Field(default_factory=Ap2FactsIn)
+    mandate_obligations: list[ObligationIn] = Field(default_factory=list, max_length=64)
+    merchant_obligations: list[ObligationIn] = Field(
+        default_factory=list, max_length=64
+    )
+    risk_context: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _only_what_the_gate_cannot_see(self) -> Ap2DecideRequest:
+        groups = (
+            (self.mandate_obligations, ObligationSource.MANDATE),
+            (self.merchant_obligations, ObligationSource.MERCHANT),
+        )
+        seen: set[str] = set()
+        for group, source in groups:
+            for o in group:
+                if o.id in COMPUTED:
+                    raise ValueError(f"{o.id} is worked out by the gate, not reported")
+                if o.source is not source:
+                    raise ValueError(f"{o.id} must have source {source.value!r} here")
+                if o.id in seen:
+                    raise ValueError(f"duplicate obligation id: {o.id}")
+                seen.add(o.id)
+        return self
+
+
+class Ap2CancelRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reservation: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class Ap2CancelResponse(BaseModel):
+    """``released`` is false when the hold was already gone or never existed."""
+
+    released: bool
+
+
 class ObligationOut(BaseModel):
     id: str
     status: str
@@ -216,6 +288,42 @@ class EvaluateResponse(BaseModel):
             ledger_sequence=result.record.sequence if result.record else None,
             record_hash=result.record.record_hash() if result.record else None,
             elapsed_ms=round(result.elapsed_ms, 3),
+        )
+
+
+class Ap2PaymentOut(BaseModel):
+    """What the agent signed. Pay exactly this."""
+
+    transaction_id: str
+    amount_paise: int
+    currency: str
+    payee: dict[str, Any]
+
+
+class Ap2DecideResponse(EvaluateResponse):
+    payment: Ap2PaymentOut | None = Field(
+        default=None, description="Only present when the payment is allowed"
+    )
+    reservation: str | None = Field(
+        default=None, description="Send to /v1/ap2/cancel if you do not pay"
+    )
+
+    @classmethod
+    def from_decision(cls, decision: Ap2Decision) -> Ap2DecideResponse:
+        base = EvaluateResponse.from_result(decision.result).model_dump()
+        if not decision.is_allowed or decision.payment is None:
+            # A refused payment is not echoed, so nothing here can be paid by mistake.
+            return cls(**base)
+        signed = decision.payment
+        return cls(
+            **base,
+            payment=Ap2PaymentOut(
+                transaction_id=signed.transaction_id,
+                amount_paise=signed.payment_amount.amount,
+                currency=signed.payment_amount.currency,
+                payee=signed.payee.model_dump(mode="json", exclude_none=True),
+            ),
+            reservation=decision.reservation,
         )
 
 

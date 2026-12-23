@@ -14,6 +14,7 @@ from pramana.demo import shop
 from pramana.gateway.app import default_app
 from pramana.kernel.gate import Kernel, PaymentRequest
 from pramana.kernel.verify.policy import builtin_policy
+from tests.integration.test_gateway import body as reported
 
 UNDER = [{"sku": "rice", "quantity": 1}, {"sku": "oil", "quantity": 1}]
 OVER = [{"sku": "cashew", "quantity": 3}, {"sku": "saffron", "quantity": 1}]
@@ -57,7 +58,8 @@ class TestTwoTills:
         attempt = body["attempts"][0]
         assert attempt["withheld"] == ["payment.budget"]
         assert attempt["ap2_only"]["chain_verified"] is True
-        assert blocking(attempt) == {"chain.disclosures_pinned"}
+        # The gate notices the gap, and will not guess a cap it was not shown.
+        assert blocking(attempt) == {"chain.disclosures_pinned", "mandate.budget"}
 
     def test_a_replay_is_charged_twice_by_ap2_alone(self, client: TestClient) -> None:
         body = buy(client, UNDER, "replay")
@@ -130,6 +132,29 @@ class TestCannotBeSteered:
         monkeypatch.setattr(shop, "mint", forged)
         body = buy(client, UNDER, "honest")
         assert body["charged_paise"] == {"ap2_only": 0, "pramana": 0}
+
+
+class TestPlayground:
+    """The home page's ``/v1/evaluate`` without a key. It must not be the real one."""
+
+    def test_answers_like_the_gate_and_says_it_is_simulated(
+        self, client: TestClient
+    ) -> None:
+        for sent, code in ((reported(), 200), (reported(facts={}), 403)):
+            response = client.post("/demo/evaluate", json=sent)
+            assert response.status_code == code
+            assert response.headers["x-pramana-simulated"] == "true"
+
+    def test_leaves_nothing_in_the_real_ledger(self) -> None:
+        with TestClient(index.app) as site:
+            before = site.get("/health").json()["ledger_records"]
+            assert site.post("/demo/evaluate", json=reported()).status_code == 200
+            assert site.get("/health").json()["ledger_records"] == before
+
+    def test_the_public_site_gives_nobody_a_real_decision(self) -> None:
+        with TestClient(index.app) as site:
+            for path in ("/v1/evaluate", "/v1/ap2/decide", "/v1/ap2/cancel"):
+                assert site.post(path, json=reported()).status_code == 401
 
 
 class TestWhereItIsServed:
