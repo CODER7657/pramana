@@ -111,6 +111,13 @@ class TestCheckoutPage:
     def test_says_it_is_a_simulation_before_anything_else(self, page: str) -> None:
         assert page.index("Simulation · no real money") < page.index("<h1>")
 
+    def test_states_what_is_simulated_and_what_ap2_is_not_given(
+        self, page: str
+    ) -> None:
+        assert "payee in scope, mandate not expired and category accepted" in page
+        assert "keeps no history between attempts" in page
+        assert "check ran and passed" not in page
+
     def test_offers_exactly_the_agents_the_server_accepts(self, page: str) -> None:
         offered = re.findall(r'name="agent" value="(\w+)"', page)
         assert offered == list(get_args(Behaviour))

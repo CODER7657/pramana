@@ -163,7 +163,8 @@
 
     <section class="block" aria-labelledby="real-label">
       <h2 class="label" id="real-label">What is real here</h2>
-      <p class="lede">The signatures, AP2's own checks, the gate, the replay check and the evidence chain all run for real on every click. The shop, the agent, the customer's dates and the money are simulated. No language model is involved.</p>
+      <p class="lede">The signatures, AP2's own checks, the gate, the replay check and the evidence chain all run for real on every click. The shop, the agent, the customer's dates and the money are simulated. So are three answers the shop's backend would normally give: payee in scope, mandate not expired and category accepted. No language model is involved.</p>
+      <p class="lede">"AP2 checks alone" keeps no history between attempts, because AP2 leaves that to the shop. A shop that tracked nonces would stop the second payment, and one that tracked past spending would stop it once the total passed the cap.</p>
     </section>
   </main>
 </div>
@@ -245,7 +246,7 @@
     const ap2 = data.attempts.map((a, i) => step(label(i) + (a.ap2_only.charged ? 'Charged' : 'Refused'), null,
       a.ap2_only.charged ? 'Signatures valid. No limit reported as broken.' : (a.ap2_only.violations[0] || 'The signatures did not verify.')));
     const gate = data.attempts.flatMap((a, i) => a.pramana.charged
-      ? [step(label(i) + 'Charged', null, 'Every declared check ran and passed.')]
+      ? [step(label(i) + 'Charged', null, 'Every declared check was reported as passed.')]
       : a.pramana.blocking.map((o) => step(label(i) + 'Refused by', o.id, o.detail)));
     const p = data.charged_paise;
     $('line').textContent = p.ap2_only === p.pramana
@@ -254,7 +255,7 @@
     if (p.pramana !== fair) $('line').textContent = 'PRAMANA refused a basket within the cap, because the cap was hidden from it.';
     $('tills').replaceChildren(
       till('AP2 checks alone', 'Charges when nothing is reported wrong.', p.ap2_only, fair, ap2),
-      till('Behind PRAMANA', 'Charges only when every check ran and passed.', p.pramana, p.pramana === 0 ? 0 : fair, gate));
+      till('Behind PRAMANA', 'Charges only when every declared check is reported as passed.', p.pramana, p.pramana === 0 ? 0 : fair, gate));
     $('raw').textContent = JSON.stringify(data, null, 2);
     $('outcome').hidden = false;
     $('line').focus({ preventScroll: true });

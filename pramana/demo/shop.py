@@ -5,14 +5,17 @@ then presents a real AP2 delegation chain, signed with throwaway keys, and two
 tills decide on the *same* presentation:
 
 * **AP2 only** charges when the chain verifies and AP2's own evaluators report
-  no violation. That is the upstream behaviour, run live and not modelled.
+  no violation. The evaluators run live, with no spend or nonce history: AP2
+  leaves that state to the shop.
 * **PRAMANA** charges only when :class:`~pramana.kernel.gate.Kernel` allows it,
   under the shipped policy.
 
 What is simulated: the shop, the agent (its behaviour is chosen by the visitor,
 no language model is involved), the customer's dated facts (notice sent, mandate
-validity) and the money. What is real: the signatures, AP2's evaluators, the
-kernel, the replay check and the evidence chain.
+validity), the money, and the backend's payee, expiry and category answers, which
+:func:`~pramana.adapters.ap2_chain.backend_obligations` fixes. What is
+real: the signatures, AP2's evaluators, the kernel, the replay check and the evidence
+chain.
 
 Prices come from this module and never from the request, so the amount the gate
 judges is the amount the shop would charge. Every request gets its own replay
