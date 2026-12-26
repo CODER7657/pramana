@@ -20,26 +20,26 @@ keywords = ["ap2", "agentic-payments", "mandate", "upi", "rbi", "verification"]
 # See docs/adr/0002-pin-ap2-by-commit-sha.md
 dependencies = [
     "ap2 @ git+https://github.com/google-agentic-commerce/AP2@e1ea56db72a6385bce3e5c1112b3a56ce60acb43",
-    "fastapi>=0.168.1",
+    "fastapi>=0.168.4",
     "uvicorn[standard]>=0.58.0",
     "pyyaml>=6.0.5",
     "rfc8785>=0.1.4",
     # Already required by AP2. Named here because the gate checks certificates itself.
-    "cryptography>=43",
+    "cryptography>=51.0.1",
 ]
 
 [project.optional-dependencies]
-postgres = ["psycopg[binary]>=3.2"]
+postgres = ["psycopg[binary]>=3.3.10"]
 dev = [
     "pytest>=8.3",
     "pytest-cov>=7.1.0",
     "pytest-asyncio>=1.5.0",
     "httpx>=0.29.0",
-    "ruff>=0.17.7",
-    "mypy>=2.4.1",
+    "ruff>=0.17.8",
+    "mypy>=2.5.0",
     "types-PyYAML",
-    "schemathesis>=4.36.2",
-    "psycopg[binary]>=3.2",
+    "schemathesis>=4.36.5",
+    "psycopg[binary]>=3.3.10",
     "httpx>=0.29.0",
 ]
 
